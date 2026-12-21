@@ -1,0 +1,9 @@
+// SaintOS: admins (group "wheel") sitting at the machine can switch the CPU scheduler
+// with saintctl without typing a password, so GameMode can flip it when a game starts.
+// saintctl-helper only accepts a fixed list of commands and arguments.
+polkit.addRule(function(action, subject) {
+    if (action.id == "org.saintos.saintctl" &&
+        subject.local && subject.active && subject.isInGroup("wheel")) {
+        return polkit.Result.YES;
+    }
+});

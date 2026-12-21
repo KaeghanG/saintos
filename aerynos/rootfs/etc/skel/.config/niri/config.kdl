@@ -1,6 +1,6 @@
-// Dust Devil OS default niri config.
-// Based on niri's own default config (niri 26.04, GPL-3.0-or-later), with Dust Devil changes
-// marked "Dust Devil". Full option reference: https://niri-wm.github.io/niri/
+// SaintOS default niri config.
+// Based on niri's own default config (niri 26.04, GPL-3.0-or-later), with SaintOS changes
+// marked "SaintOS". Full option reference: https://niri-wm.github.io/niri/
 // Copy lives in ~/.config/niri/config.kdl: edit it freely, niri reloads on save.
 
 // This config is in the KDL format: https://kdl.dev
@@ -172,7 +172,7 @@ layout {
         // - CSS-like notation: "rgb(255, 127, 0)", rgba(), hsl() and a few others.
 
         // Color of the ring on the active monitor.
-        // Dust Devil: desert-sunset accent.
+        // SaintOS: desert-sunset accent.
         active-color "#e8a33d"
 
         // Color of the ring on inactive monitors.
@@ -220,7 +220,7 @@ layout {
 
     // You can enable drop shadows for windows.
     shadow {
-        // Dust Devil: shadows on.
+        // SaintOS: shadows on.
         on
 
         // By default, the shadow draws only around its window, and not behind it.
@@ -275,10 +275,10 @@ layout {
 
 // This line starts waybar, a commonly used bar for Wayland compositors.
 spawn-at-startup "waybar"
-// Dust Devil: notifications and wallpaper. (The polkit agent and gnome-keyring
+// SaintOS: notifications and wallpaper. (The polkit agent and gnome-keyring
 // start through XDG autostart, which niri-session runs.)
 spawn-at-startup "mako"
-spawn-at-startup "swaybg" "-m" "fill" "-i" "/usr/share/wallpapers/dustdevil/default.png"
+spawn-at-startup "swaybg" "-m" "fill" "-i" "/usr/share/wallpapers/saintos/default.png"
 
 // To run a shell command (with variables, pipes, etc.), use spawn-sh-at-startup:
 // spawn-sh-at-startup "qs -c ~/source/qs/MyAwesomeShell"
@@ -293,7 +293,7 @@ hotkey-overlay {
 // Additionally, clients will be informed that they are tiled, removing some client-side rounded corners.
 // This option will also fix border/focus ring drawing behind some semitransparent windows.
 // After enabling or disabling this, you need to restart the apps for this to take effect.
-// Dust Devil: on.
+// SaintOS: on.
 prefer-no-csd
 
 // You can change the path where screenshots are saved.
@@ -350,7 +350,7 @@ window-rule {
     // block-out-from "screencast"
 }
 
-// Dust Devil: rounded corners for all windows.
+// SaintOS: rounded corners for all windows.
 window-rule {
     geometry-corner-radius 12
     clip-to-geometry true
@@ -376,13 +376,13 @@ binds {
     Mod+D hotkey-overlay-title="Run an Application: fuzzel" { spawn "fuzzel"; }
     Super+Alt+L hotkey-overlay-title="Lock the Screen: swaylock" { spawn "swaylock"; }
 
-    // Dust Devil: Omarchy-style keys for people switching over.
+    // SaintOS: Omarchy-style keys for people switching over.
     Mod+Return hotkey-overlay-title="Open a Terminal: alacritty" { spawn "alacritty"; }
     Mod+Space hotkey-overlay-title="Run an Application: fuzzel" { spawn "fuzzel"; }
     Mod+B hotkey-overlay-title="Open the Browser: Firefox" { spawn "firefox"; }
     Mod+E hotkey-overlay-title="Open Files: yazi" { spawn "alacritty" "-e" "yazi"; }
     Mod+G hotkey-overlay-title="Open Steam" { spawn "steam"; }
-    Mod+P hotkey-overlay-title="Dust Devil menu: modes and schedulers" { spawn "ddctl" "menu"; }
+    Mod+P hotkey-overlay-title="SaintOS menu: modes and schedulers" { spawn "saintctl" "menu"; }
 
     // Use spawn-sh to run a shell command. Do this if you need pipes, multiple commands, etc.
     // Note: the entire command goes as a single argument. It's passed verbatim to `sh -c`.

@@ -1,5 +1,5 @@
 #!/bin/bash
-# ddctl-helper: the only part of ddctl that runs as root (through pkexec).
+# saintctl-helper: the only part of saintctl that runs as root (through pkexec).
 # It accepts a fixed set of commands and checks every argument against an allow-list.
 # On aerynOS the sched_ext schedulers are run by scx_loader (a D-Bus service); this helper drives it
 # with scxctl and edits its config file for the boot default.
@@ -12,7 +12,7 @@ set -euo pipefail
 PATH=/usr/sbin:/usr/bin
 umask 022
 
-die() { echo "ddctl-helper: $*" >&2; exit 2; }
+die() { echo "saintctl-helper: $*" >&2; exit 2; }
 [ "$(id -u)" = 0 ] || die "must run as root"
 
 CONFIG=/etc/scx_loader/config.toml
@@ -66,7 +66,7 @@ wait_enabled() {
         sleep 0.5
         i=$(( i + 1 ))
     done
-    echo "ddctl-helper: the scheduler did not start. Last log lines:" >&2
+    echo "saintctl-helper: the scheduler did not start. Last log lines:" >&2
     journalctl -u scx_loader.service -n 5 --no-pager >&2 || true
     return 1
 }
@@ -78,7 +78,7 @@ wait_disabled() {
         sleep 0.5
         i=$(( i + 1 ))
     done
-    echo "ddctl-helper: sched_ext is still enabled" >&2
+    echo "saintctl-helper: sched_ext is still enabled" >&2
     return 1
 }
 
@@ -105,7 +105,7 @@ write_config() {
     local preset="${2:-}"
     mkdir -p /etc/scx_loader 2>/dev/null || true
     {
-        echo '# Written by ddctl. scx_loader reads this file instead of /usr/share/defaults/scx_loader/config.toml.'
+        echo '# Written by saintctl. scx_loader reads this file instead of /usr/share/defaults/scx_loader/config.toml.'
         echo '# With no default_sched, the kernel'\''s own scheduler (EEVDF) runs until something starts one.'
         if [ -n "${sched}" ]; then
             echo "default_sched = \"scx_${sched}\""
@@ -122,5 +122,5 @@ case "${1:-}" in
     sched-off)      [ -e /sys/kernel/sched_ext/state ] || die "this kernel has no sched_ext"; stop_sched ;;
     sched-save)     check_args "${2:-}" "${3:-}"; write_config "${2}" "${3}"; run_sched "${2}" "${3}" ;;
     sched-save-off) write_config; stop_sched ;;
-    *) die "usage: ddctl-helper sched-run|sched-save <sched> <preset> | sched-off | sched-save-off" ;;
+    *) die "usage: saintctl-helper sched-run|sched-save <sched> <preset> | sched-off | sched-save-off" ;;
 esac

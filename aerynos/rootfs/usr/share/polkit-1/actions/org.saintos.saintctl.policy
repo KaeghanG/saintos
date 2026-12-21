@@ -2,9 +2,9 @@
 <!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
  "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
 <policyconfig>
-  <vendor>Dust Devil OS</vendor>
+  <vendor>SaintOS</vendor>
   <vendor_url>https://github.com/KaeghanG/dust-devil-os</vendor_url>
-  <action id="org.dustdevil.ddctl">
+  <action id="org.saintos.saintctl">
     <description>Change the CPU scheduler</description>
     <message>Authentication is required to change the CPU scheduler</message>
     <defaults>
@@ -12,6 +12,6 @@
       <allow_inactive>auth_admin</allow_inactive>
       <allow_active>auth_admin_keep</allow_active>
     </defaults>
-    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/dustdevil/ddctl-helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/saintos/saintctl-helper</annotate>
   </action>
 </policyconfig>

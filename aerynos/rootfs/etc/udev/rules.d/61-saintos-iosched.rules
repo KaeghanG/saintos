@@ -1,0 +1,10 @@
+# SaintOS: BFQ for spinning disks and USB sticks that report as rotational.
+# BFQ keeps the desktop and games responsive while a big copy runs. NVMe (none) and SATA SSDs
+# (mq-deadline) keep the kernel defaults, which are already the fast choice for them.
+# Runs after openSUSE's 60-io-scheduler.rules.
+SUBSYSTEM!="block", GOTO="saintos_iosched_end"
+ACTION!="add|change", GOTO="saintos_iosched_end"
+ENV{DEVTYPE}!="disk", GOTO="saintos_iosched_end"
+TEST!="%S%p/queue/scheduler", GOTO="saintos_iosched_end"
+KERNEL=="sd[a-z]*", ATTR{queue/rotational}=="1", ATTR{queue/scheduler}="bfq"
+LABEL="saintos_iosched_end"

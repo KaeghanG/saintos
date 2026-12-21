@@ -1,7 +1,7 @@
 #!/bin/bash
-# ddctl - Dust Devil control: performance modes, CPU schedulers, health check.
+# saintctl - SaintOS control: performance modes, CPU schedulers, health check.
 #
-# Run `ddctl help` for the commands. Privileged steps go through /usr/libexec/dustdevil/ddctl-helper
+# Run `saintctl help` for the commands. Privileged steps go through /usr/libexec/saintos/saintctl-helper
 # (pkexec; admins at the machine need no password, see /usr/share/polkit-1/rules.d).
 
 set -uo pipefail
@@ -15,9 +15,9 @@ ICON_BATTERY=$'\xef\x81\xac'
 ICON_SCHED=$'\xef\x8b\x9b'
 ICON_DOCTOR=$'\xef\x83\xb1'
 
-# Remembers the mode chosen with `ddctl mode`, because a machine without a "performance"
+# Remembers the mode chosen with `saintctl mode`, because a machine without a "performance"
 # power profile can't show Gaming mode through the profile alone.
-MODE_FILE="${XDG_RUNTIME_DIR:-/tmp}/ddctl-mode"
+MODE_FILE="${XDG_RUNTIME_DIR:-/tmp}/saintctl-mode"
 
 # ── Colors (tput-free ANSI, only inside a tty) ─────────────────────────
 ansi_on=0
@@ -30,12 +30,12 @@ _yellow(){ [ "$ansi_on" = 1 ] && printf '\033[33m' || true; }
 _bold()  { [ "$ansi_on" = 1 ] && printf '\033[1m' || true; }
 _reset() { [ "$ansi_on" = 1 ] && printf '\033[0m' || true; }
 
-# ── run_root helper (delegated to ddctl-helper via pkexec or direct) ───
+# ── run_root helper (delegated to saintctl-helper via pkexec or direct) ───
 run_root() {
     if [ "$(id -u)" -eq 0 ]; then
-        /usr/libexec/dustdevil/ddctl-helper "$@"
+        /usr/libexec/saintos/saintctl-helper "$@"
     else
-        pkexec /usr/libexec/dustdevil/ddctl-helper "$@"
+        pkexec /usr/libexec/saintos/saintctl-helper "$@"
     fi
 }
 
@@ -78,7 +78,7 @@ profile_has() {
 }
 
 # ── mode_current: map profile to human-readable mode name ───────────────
-# Uses the mode saved by `ddctl mode` while the power profile is still the one it set.
+# Uses the mode saved by `saintctl mode` while the power profile is still the one it set.
 mode_current() {
     local prof="${1-$(profile_current)}" saved_mode="" saved_prof=""
     if [ -r "$MODE_FILE" ]; then
@@ -103,7 +103,7 @@ refresh_bar() {
 # ── notify: send a desktop notification ────────────────────────────────
 notify() {
     if command -v notify-send >/dev/null 2>&1; then
-        notify-send -a "Dust Devil" "$1" "$2" 2>/dev/null || true
+        notify-send -a "SaintOS" "$1" "$2" 2>/dev/null || true
     fi
 }
 
@@ -126,7 +126,7 @@ validate_preset() {
 # ── cmd_help ───────────────────────────────────────────────────────────
 cmd_help() {
     cat <<'EOF'
-Usage: ddctl <subcommand> [options]
+Usage: saintctl <subcommand> [options]
 
 Subcommands:
   help, -h, --help     Show this help text
@@ -137,7 +137,7 @@ Subcommands:
   sched off [--save]   Disable sched_ext (kernel EEVDF)
   doctor               Run system health checks
   waybar               Print one JSON line for Waybar
-  menu                 Show the Dust Devil menu (fuzzel), also on Super+P
+  menu                 Show the SaintOS menu (fuzzel), also on Super+P
   game-hook <start|end> GameMode lifecycle hook
 
 Scheduler presets: auto, performance, powersave, default
@@ -315,7 +315,7 @@ cmd_sched_set() {
     else
         refresh_bar
         _red; printf 'Error: could not switch the scheduler to %s\n' "$sched" >&2; _reset
-        notify "Scheduler change failed" "Run 'ddctl doctor' in a terminal for details"
+        notify "Scheduler change failed" "Run 'saintctl doctor' in a terminal for details"
         exit 1
     fi
 }
@@ -576,7 +576,7 @@ cmd_waybar() {
     tooltip_mode="${tooltip_mode//\\/\\\\}"; tooltip_mode="${tooltip_mode//\"/\\\"}"
     tooltip_sched="${tooltip_sched//\\/\\\\}"; tooltip_sched="${tooltip_sched//\"/\\\"}"
 
-    printf '{"text":"%s %s %s","tooltip":"Dust Devil: %s mode\\nPower: %s\\nScheduler: %s\\nClick for the menu","class":"%s"}\n' \
+    printf '{"text":"%s %s %s","tooltip":"SaintOS: %s mode\\nPower: %s\\nScheduler: %s\\nClick for the menu","class":"%s"}\n' \
         "$icon" "$mode_display" "$sched" \
         "$tooltip_mode" "$profile" "$tooltip_sched" \
         "$class_name"
@@ -585,7 +585,7 @@ cmd_waybar() {
 # ── cmd_menu ───────────────────────────────────────────────────────────
 cmd_menu() {
     if ! command -v fuzzel >/dev/null 2>&1; then
-        notify "Dust Devil" "fuzzel is not installed"
+        notify "SaintOS" "fuzzel is not installed"
         exit 0
     fi
 
@@ -602,7 +602,7 @@ cmd_menu() {
     )
 
     local sel
-    sel="$(printf '%s\n' "${lines[@]}" | fuzzel --dmenu --prompt "Dust Devil > " --lines 9 2>/dev/null)" || true
+    sel="$(printf '%s\n' "${lines[@]}" | fuzzel --dmenu --prompt "SaintOS > " --lines 9 2>/dev/null)" || true
 
     [ -z "$sel" ] && exit 0
 
@@ -615,14 +615,14 @@ cmd_menu() {
         *"Scheduler: flash"*) cmd_sched_set flash auto ;;
         *"Scheduler: cosmos"*) cmd_sched_set cosmos auto ;;
         *"off (kernel EEVDF)"*) cmd_sched_off ;;
-        *"System doctor"*)   alacritty --hold -e ddctl doctor & ;;
+        *"System doctor"*)   alacritty --hold -e saintctl doctor & ;;
     esac
 }
 
 # ── cmd_game_hook <start|end> ─────────────────────────────────────────
 cmd_game_hook() {
     local action="$1"
-    local state_file="${XDG_RUNTIME_DIR:-/tmp}/ddctl-pregame"
+    local state_file="${XDG_RUNTIME_DIR:-/tmp}/saintctl-pregame"
 
     case "$action" in
         start)

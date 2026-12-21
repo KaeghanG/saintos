@@ -1,0 +1,20 @@
+#!/bin/bash
+# saint-game: start a game with the SaintOS gaming stack.
+#   Steam launch options:  saint-game %command%
+#   Any other game:        saint-game ./game
+# It adds GameMode (which switches SaintOS into Gaming mode while the game runs) and the
+# MangoHud overlay. SAINT_NO_HUD=1 saint-game %command% skips the overlay.
+set -u
+
+if [ "$#" -eq 0 ]; then
+    echo "usage: saint-game <command> [args...]    (Steam launch options: saint-game %command%)" >&2
+    exit 2
+fi
+
+if [ -z "${SAINT_NO_HUD:-}" ] && command -v mangohud >/dev/null 2>&1; then
+    set -- mangohud "$@"
+fi
+if command -v gamemoderun >/dev/null 2>&1; then
+    set -- gamemoderun "$@"
+fi
+exec "$@"

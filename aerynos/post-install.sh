@@ -20,7 +20,7 @@ base_version=$(. /usr/lib/os-release; echo "${VERSION_ID:-}")
 mv /etc/os-release.new /etc/os-release
 
 #--- Our scripts lose their execute bit when copied from Windows.
-chmod 0755 /usr/bin/ddctl /usr/bin/dd-game /usr/libexec/dustdevil/ddctl-helper
+chmod 0755 /usr/bin/saintctl /usr/bin/saint-game /usr/libexec/saintos/saintctl-helper
 
 #--- Starship prompt for new users (before useradd, which copies /etc/skel).
 grep -q 'starship init bash' /etc/skel/.bashrc 2>/dev/null ||
