@@ -1,0 +1,38 @@
+{
+    "layer": "top",
+    "position": "top",
+    "height": 30,
+    "spacing": 4,
+    "modules-left": ["niri/workspaces", "niri/window"],
+    "modules-center": ["clock"],
+    "modules-right": ["tray", "pulseaudio", "network", "cpu", "memory", "battery", "custom/dustdevil"],
+
+    "niri/workspaces": { "format": "{index}" },
+    "niri/window": { "max-length": 60 },
+    "clock": { "format": "{:%a %b %d  %H:%M}", "tooltip-format": "<tt>{calendar}</tt>" },
+    "cpu": { "format": "CPU {usage}%", "interval": 3 },
+    "memory": { "format": "RAM {percentage}%", "interval": 5 },
+    "battery": { "format": "BAT {capacity}%", "states": { "warning": 25, "critical": 10 } },
+    "network": {
+        "format-wifi": "{essid} {signalStrength}%",
+        "format-ethernet": "wired",
+        "format-disconnected": "offline",
+        "on-click": "alacritty -e nmtui"
+    },
+    "pulseaudio": {
+        "format": "VOL {volume}%",
+        "format-muted": "muted",
+        "on-click": "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"
+    },
+    // Dust Devil mode and CPU scheduler. Click for the menu (also Super+P).
+    // `ddctl` sends signal 8 after every change so this updates at once.
+    "custom/dustdevil": {
+        "exec": "ddctl waybar",
+        "return-type": "json",
+        "interval": 15,
+        "signal": 8,
+        "on-click": "ddctl menu",
+        "on-click-right": "alacritty --hold -e ddctl doctor"
+    },
+    "tray": { "spacing": 8 }
+}

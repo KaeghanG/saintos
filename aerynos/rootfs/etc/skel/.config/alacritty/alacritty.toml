@@ -1,0 +1,11 @@
+[font]
+normal = { family = "JetBrains Mono" }
+size = 11.0
+
+[window]
+padding = { x = 10, y = 10 }
+opacity = 0.95
+
+[colors.primary]
+background = "#1e141c"
+foreground = "#f1dfc4"

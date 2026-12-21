@@ -1,0 +1,59 @@
+#!/usr/bin/bash
+# Runs inside the image root (as root, through systemd-nspawn) after packages and the rootfs/
+# overlay are in place. build-iso.sh passes NAME, ID and VERSION from branding.conf.
+set -euxo pipefail
+: "${NAME:?}" "${ID:?}" "${VERSION:?}"
+
+#--- Branding: /etc/os-release overrides aerynOS's /usr/lib/os-release, keeping its ID so tools
+# still recognise the base (ID_LIKE points back at it too).
+base_id=$(. /usr/lib/os-release; echo "${ID:-aerynos}")
+base_version=$(. /usr/lib/os-release; echo "${VERSION_ID:-}")
+{
+    grep -vE '^(PRETTY_NAME|VARIANT|VARIANT_ID|ID_LIKE|IMAGE_ID|IMAGE_VERSION)=' /usr/lib/os-release
+    echo "PRETTY_NAME=\"${NAME} ${VERSION} (aerynOS ${base_version})\""
+    echo "VARIANT=\"${NAME}\""
+    echo "VARIANT_ID=${ID}"
+    echo "ID_LIKE=${base_id}"
+    echo "IMAGE_ID=${ID}"
+    echo "IMAGE_VERSION=${VERSION}"
+} > /etc/os-release.new
+mv /etc/os-release.new /etc/os-release
+
+#--- Our scripts lose their execute bit when copied from Windows.
+chmod 0755 /usr/bin/ddctl /usr/bin/dd-game /usr/libexec/dustdevil/ddctl-helper
+
+#--- Starship prompt for new users (before useradd, which copies /etc/skel).
+grep -q 'starship init bash' /etc/skel/.bashrc 2>/dev/null ||
+    echo 'command -v starship >/dev/null && eval "$(starship init bash)"' >> /etc/skel/.bashrc
+
+#--- Live user: no password, admin, autologin into Niri through greetd.
+groups="audio,adm,wheel,render,input,users,video"
+getent group gamemode >/dev/null && groups="${groups},gamemode"
+id live >/dev/null 2>&1 || useradd -c "Live User" -d /home/live -G "${groups}" -m -U -s /usr/bin/bash live
+passwd -d live
+chown -R live:live /home/live
+chmod 0440 /etc/sudoers.d/live
+
+#--- greetd runs its greeter as this system user.
+getent passwd greeter >/dev/null ||
+    useradd -r -M -d /var/lib/greeter -s "$(command -v nologin || echo /usr/bin/false)" -c "greetd greeter" -G video,input greeter
+
+#--- Services. Missing units are reported, not fatal, so one renamed package doesn't break the build.
+enable_unit() {
+    if systemctl enable "$1" 2>/dev/null; then echo "enabled $1"; else echo "WARNING: could not enable $1"; fi
+}
+for unit in greetd.service NetworkManager.service bluetooth.service power-profiles-daemon.service lactd.service; do
+    enable_unit "$unit"
+done
+# Another display manager would fight greetd for the screen.
+for dm in gdm.service sddm.service lightdm.service; do
+    systemctl disable "$dm" 2>/dev/null || true
+done
+systemctl set-default graphical.target
+# Polkit password prompts inside the Niri session (user unit, started with graphical-session.target).
+systemctl --global enable hyprpolkitagent.service 2>/dev/null || echo "WARNING: could not enable hyprpolkitagent"
+
+#--- Flathub for apps that aren't in the aerynOS repo.
+flatpak remote-add --if-not-exists --system flathub https://dl.flathub.org/repo/flathub.flatpakrepo || true
+
+echo "post-install done"

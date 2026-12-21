@@ -4,3 +4,5 @@
 *.packages
 *.verified
 *.changes
+aerynos/out/
+aerynos/cached_stones/

@@ -1,0 +1,85 @@
+#!/bin/bash
+# ddctl-helper: the only part of ddctl that runs as root (through pkexec).
+# It accepts a fixed set of commands and checks every argument against an allow-list.
+#   sched-run <sched> <preset>    switch now, until reboot
+#   sched-off                     stop sched_ext now (kernel default scheduler), until reboot
+#   sched-save <sched> <preset>   make it the boot default and switch now
+#   sched-save-off                boot without sched_ext and stop it now
+set -euo pipefail
+PATH=/usr/sbin:/usr/bin
+umask 022
+
+die() { echo "ddctl-helper: $*" >&2; exit 2; }
+[ "$(id -u)" -eq 0 ] || die "must run as root"
+
+DROPIN_DIR=/run/systemd/system/scx.service.d
+DROPIN="$DROPIN_DIR/50-ddctl.conf"
+DEFAULTS=/etc/default/scx
+
+# Command-line flags for a scheduler + preset. Only lavd, bpfland and cosmos have power flags.
+flags_for() {
+    case "$1:$2" in
+        lavd:auto)                              echo "--autopower" ;;
+        lavd:performance)                       echo "--performance" ;;
+        lavd:powersave)                         echo "--powersave" ;;
+        bpfland:performance|cosmos:performance) echo "-m performance" ;;
+        bpfland:powersave|cosmos:powersave)     echo "-m powersave" ;;
+        *)                                      echo "" ;;
+    esac
+}
+
+check_args() {
+    case "${1:-}" in lavd|bpfland|flash|cosmos|rusty|p2dq) ;; *) die "unknown scheduler '${1:-}'" ;; esac
+    case "${2:-}" in auto|performance|powersave|default) ;; *) die "unknown preset '${2:-}'" ;; esac
+    [ -x "/usr/bin/scx_$1" ] || die "scx_$1 is not installed"
+    [ -e /sys/kernel/sched_ext/state ] || die "this kernel has no sched_ext"
+}
+
+# Wait up to 5 s for the scheduler to attach, so callers get a real success or failure.
+wait_enabled() {
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        grep -q '^enabled' /sys/kernel/sched_ext/state 2>/dev/null && return 0
+        sleep 0.5
+    done
+    echo "ddctl-helper: the scheduler did not start. Last log lines:" >&2
+    journalctl -u scx.service -n 5 --no-pager >&2 || true
+    return 1
+}
+
+restart_scx() {
+    systemctl daemon-reload
+    systemctl reset-failed scx.service 2>/dev/null || true
+    systemctl restart scx.service
+    wait_enabled
+}
+
+case "${1:-}" in
+    sched-run)
+        check_args "${2:-}" "${3:-}"
+        mkdir -p "$DROPIN_DIR"
+        printf '# Written by ddctl, gone after reboot.\n[Service]\nExecStart=\nExecStart=/usr/bin/scx_%s %s\n' \
+            "$2" "$(flags_for "$2" "$3")" > "$DROPIN"
+        restart_scx
+        ;;
+    sched-off)
+        rm -f "$DROPIN"
+        systemctl daemon-reload
+        systemctl stop scx.service
+        ;;
+    sched-save)
+        check_args "${2:-}" "${3:-}"
+        printf "# Written by ddctl. The sched_ext scheduler that scx.service starts at boot.\nSCX_SCHEDULER=scx_%s\nSCX_FLAGS='%s'\n" \
+            "$2" "$(flags_for "$2" "$3")" > "$DEFAULTS"
+        rm -f "$DROPIN"
+        systemctl enable scx.service >/dev/null 2>&1
+        restart_scx
+        ;;
+    sched-save-off)
+        rm -f "$DROPIN"
+        systemctl daemon-reload
+        systemctl disable --now scx.service >/dev/null 2>&1
+        ;;
+    *)
+        die "usage: ddctl-helper sched-run|sched-save <sched> <preset> | sched-off | sched-save-off"
+        ;;
+esac

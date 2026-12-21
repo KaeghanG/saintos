@@ -1,0 +1,12 @@
+# Live ISO: the first login goes straight into Niri as the "live" user.
+# After logging out, agreety (greetd's built-in text greeter) takes over.
+[terminal]
+vt = 1
+
+[default_session]
+command = "agreety --cmd niri-session"
+user = "greeter"
+
+[initial_session]
+command = "niri-session"
+user = "live"

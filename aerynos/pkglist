@@ -1,0 +1,93 @@
+# Packages for the live ISO, installed with moss from the aerynOS repository.
+# Every name was checked against the unstable index on 2026-12-21.
+
+#--- aerynOS base (from img-tests pkglist-base and shared-desktop-base)
+pkgset-aeryn-base
+pkgset-aeryn-utilities
+pkgset-aeryn-base-desktop
+pkgset-aeryn-virtual
+binary(fastfetch)
+binary(starship)
+kmod
+lvm2
+cryptsetup
+parted
+plymouth
+systemd-boot
+sof-firmware
+dmidecode
+usbutils
+
+#--- Kernel: aerynOS's LLVM-built gaming kernel, plus firmware
+linux-gaming
+linux-firmware
+linux-firmware-amd
+linux-firmware-intel
+linux-firmware-iwlwifi
+linux-firmware-nvidia
+linux-firmware-realtek
+linux-firmware-mediatek
+
+#--- NVIDIA (open modules are the only option on RTX 50; built for linux-gaming)
+nvidia-open-gpu-kernel-modules-gaming
+nvidia-graphics-driver
+nvidia-graphics-driver-32bit
+nvidia-vaapi-driver
+
+#--- Niri desktop
+niri
+xwayland-satellite
+greetd
+waybar
+fuzzel
+mako
+swaybg
+swayidle
+swaylock
+alacritty
+yazi
+hyprpolkitagent
+xdg-desktop-portal-gnome
+xdg-desktop-portal-gtk
+gnome-keyring
+xdg-user-dirs
+xdg-utils
+wl-clipboard
+grim
+slurp
+brightnessctl
+playerctl
+pavucontrol
+network-manager-applet
+bluez
+libnotify
+jq
+
+#--- Fonts used by the Waybar, Alacritty, fuzzel and mako configs
+font-jetbrains-mono
+font-symbols-nerd
+font-awesome
+font-hack
+font-noto
+font-noto-emoji
+liberation-fonts-ttf
+
+#--- Gaming
+steam
+steam-devices
+gamescope
+gamemode
+mangohud
+protontricks
+scx-scheds
+scx-tools
+lact
+power-profiles-daemon
+zram-generator
+vulkan-tools
+mesa-demos
+
+#--- Apps
+firefox
+flatpak
+binary(gparted)

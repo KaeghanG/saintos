@@ -1,0 +1,705 @@
+#!/bin/bash
+# ddctl - Dust Devil control: performance modes, CPU schedulers, health check.
+#
+# Run `ddctl help` for the commands. Privileged steps go through /usr/libexec/dustdevil/ddctl-helper
+# (pkexec; admins at the machine need no password, see /usr/share/polkit-1/rules.d).
+
+set -uo pipefail
+
+# ── Icons ───────────────────────────────────────────────────────────────
+# Font Awesome glyphs from Symbols Nerd Font, written as UTF-8 bytes so they work in any locale:
+# gamepad (U+F11B), balance scale (U+F24E), leaf (U+F06C), microchip (U+F2DB), stethoscope (U+F0F1).
+ICON_GAMING=$'\xef\x84\x9b'
+ICON_BALANCED=$'\xef\x89\x8e'
+ICON_BATTERY=$'\xef\x81\xac'
+ICON_SCHED=$'\xef\x8b\x9b'
+ICON_DOCTOR=$'\xef\x83\xb1'
+
+# Remembers the mode chosen with `ddctl mode`, because a machine without a "performance"
+# power profile can't show Gaming mode through the profile alone.
+MODE_FILE="${XDG_RUNTIME_DIR:-/tmp}/ddctl-mode"
+
+# ── Colors (tput-free ANSI, only inside a tty) ─────────────────────────
+ansi_on=0
+if [ -t 1 ]; then
+    ansi_on=1
+fi
+_red()   { [ "$ansi_on" = 1 ] && printf '\033[31m' || true; }
+_green() { [ "$ansi_on" = 1 ] && printf '\033[32m' || true; }
+_yellow(){ [ "$ansi_on" = 1 ] && printf '\033[33m' || true; }
+_bold()  { [ "$ansi_on" = 1 ] && printf '\033[1m' || true; }
+_reset() { [ "$ansi_on" = 1 ] && printf '\033[0m' || true; }
+
+# ── run_root helper (delegated to ddctl-helper via pkexec or direct) ───
+run_root() {
+    if [ "$(id -u)" -eq 0 ]; then
+        /usr/libexec/dustdevil/ddctl-helper "$@"
+    else
+        pkexec /usr/libexec/dustdevil/ddctl-helper "$@"
+    fi
+}
+
+# ── sched_current: read current sched_ext scheduler ops name ───────────
+sched_current() {
+    local state=""
+    if [ -f /sys/kernel/sched_ext/state ]; then
+        state="$(cat /sys/kernel/sched_ext/state 2>/dev/null)" || true
+    fi
+    if [ "$state" = "enabled" ] && [ -f /sys/kernel/sched_ext/root/ops ]; then
+        local ops
+        ops="$(cat /sys/kernel/sched_ext/root/ops 2>/dev/null)" || true
+        # Print part before first "_"
+        printf '%s' "${ops%%_*}"
+    else
+        printf 'eevdf'
+    fi
+}
+
+# ── sched_supported: does the kernel have sched_ext? ───────────────────
+sched_supported() {
+    [ -f /sys/kernel/sched_ext/state ]
+}
+
+# ── profile_current: current power profile ─────────────────────────────
+profile_current() {
+    if command -v powerprofilesctl >/dev/null 2>&1; then
+        powerprofilesctl get 2>/dev/null || true
+    fi
+}
+
+# ── profile_has <name>: does a profile with this name exist? ───────────
+profile_has() {
+    local target="$1"
+    if command -v powerprofilesctl >/dev/null 2>&1; then
+        grep -q "^[* ] ${target}:" <<< "$(powerprofilesctl list 2>/dev/null)"
+    else
+        return 1
+    fi
+}
+
+# ── mode_current: map profile to human-readable mode name ───────────────
+# Uses the mode saved by `ddctl mode` while the power profile is still the one it set.
+mode_current() {
+    local prof="${1-$(profile_current)}" saved_mode="" saved_prof=""
+    if [ -r "$MODE_FILE" ]; then
+        read -r saved_mode saved_prof < "$MODE_FILE" || true
+        if [ -n "$saved_mode" ] && [ "$saved_prof" = "$prof" ]; then
+            printf '%s' "$saved_mode"
+            return
+        fi
+    fi
+    case "$prof" in
+        performance) printf 'gaming' ;;
+        power-saver) printf 'battery' ;;
+        *)           printf 'balanced' ;;
+    esac
+}
+
+# ── refresh_bar: signal waybar to redraw ───────────────────────────────
+refresh_bar() {
+    pkill -RTMIN+8 waybar 2>/dev/null || true
+}
+
+# ── notify: send a desktop notification ────────────────────────────────
+notify() {
+    if command -v notify-send >/dev/null 2>&1; then
+        notify-send -a "Dust Devil" "$1" "$2" 2>/dev/null || true
+    fi
+}
+
+# ── validate_sched <name>: 0 if valid, 1 otherwise ────────────────────
+validate_sched() {
+    case "$1" in
+        lavd|bpfland|flash|cosmos|rusty|p2dq) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# ── validate_preset <name>: 0 if valid, 1 otherwise ───────────────────
+validate_preset() {
+    case "$1" in
+        auto|performance|powersave|default) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# ── cmd_help ───────────────────────────────────────────────────────────
+cmd_help() {
+    cat <<'EOF'
+Usage: ddctl <subcommand> [options]
+
+Subcommands:
+  help, -h, --help     Show this help text
+  status               Show system status (mode, profile, scheduler, zram, etc.)
+  mode <gaming|balanced|battery> [--quiet]  Set performance mode
+  sched list           List available schedulers and mark the current one
+  sched <name> [preset] [--save]  Set scheduler (lavd, bpfland, flash, cosmos, rusty, p2dq)
+  sched off [--save]   Disable sched_ext (kernel EEVDF)
+  doctor               Run system health checks
+  waybar               Print one JSON line for Waybar
+  menu                 Show the Dust Devil menu (fuzzel), also on Super+P
+  game-hook <start|end> GameMode lifecycle hook
+
+Scheduler presets: auto, performance, powersave, default
+EOF
+}
+
+# ── cmd_status ─────────────────────────────────────────────────────────
+cmd_status() {
+    # Mode
+    printf 'Mode: %s\n' "$(mode_current)"
+    # Power profile
+    printf 'Power profile: %s\n' "$(profile_current)"
+    # CPU scheduler
+    printf 'CPU scheduler: %s\n' "$(sched_current)"
+
+    # zram swap
+    local zram_found=0
+    if [ -f /proc/swaps ]; then
+        while IFS=' ' read -r dev _ size used _; do
+            case "$dev" in
+                /dev/zram*)
+                    zram_found=1
+                    local size_mib=$(( size / 1024 ))
+                    local used_mib=$(( used / 1024 ))
+                    printf 'zram: %s\t%s MiB\t%s MiB used\n' "$dev" "$size_mib" "$used_mib"
+                    ;;
+            esac
+        done < /proc/swaps
+    fi
+    if [ "$zram_found" = 0 ]; then
+        printf 'zram: off\n'
+    fi
+
+    # Swappiness
+    local swapp=unknown
+    if [ -f /proc/sys/vm/swappiness ]; then
+        swapp="$(cat /proc/sys/vm/swappiness 2>/dev/null)" || true
+    fi
+    printf 'Swappiness: %s\n' "$swapp"
+
+    # NTSYNC
+    local ntsync="no"
+    if [ -e /dev/ntsync ]; then
+        ntsync="yes"
+    fi
+    printf 'NTSYNC: %s\n' "$ntsync"
+
+    # GameMode
+    local gamemode_status="not installed"
+    if command -v gamemoded >/dev/null 2>&1; then
+        gamemode_status="$(gamemoded -s 2>/dev/null)" || true
+    fi
+    printf 'GameMode: %s\n' "$gamemode_status"
+}
+
+# ── cmd_mode <gaming|balanced|battery> [--quiet] ───────────────────────
+# The power profile follows the mode when the machine has it; the scheduler preset always does.
+cmd_mode() {
+    local mode="${1:-}" quiet=0 want_profile preset display_name real_profile a
+    case "$mode" in
+        gaming)   want_profile="performance"; preset="performance"; display_name="Gaming" ;;
+        balanced) want_profile="balanced";    preset="auto";        display_name="Balanced" ;;
+        battery)  want_profile="power-saver"; preset="powersave";   display_name="Battery" ;;
+        *)
+            printf 'Error: invalid mode "%s" (use gaming, balanced or battery)\n' "$mode" >&2
+            exit 2
+            ;;
+    esac
+    shift
+    for a in "$@"; do
+        [ "$a" = "--quiet" ] && quiet=1
+    done
+
+    real_profile="$want_profile"
+    if ! profile_has "$want_profile"; then
+        _yellow; printf 'Warning: this machine has no %s profile, using balanced\n' "$want_profile" >&2; _reset
+        real_profile="balanced"
+    fi
+    if command -v powerprofilesctl >/dev/null 2>&1; then
+        powerprofilesctl set "$real_profile" 2>/dev/null || true
+    fi
+    printf '%s %s\n' "$mode" "$real_profile" > "$MODE_FILE" 2>/dev/null || true
+
+    local sched_note="kernel scheduler"
+    if sched_supported; then
+        if run_root sched-run lavd "$preset"; then
+            sched_note="lavd $preset"
+        else
+            sched_note="scheduler change failed"
+            _red; printf 'Error: could not switch the scheduler to lavd %s\n' "$preset" >&2; _reset
+        fi
+    fi
+
+    refresh_bar
+    printf 'Mode: %s (%s profile, %s)\n' "$display_name" "$real_profile" "$sched_note"
+    if [ "$quiet" = 0 ]; then
+        notify "Mode: ${display_name}" "${real_profile} profile, ${sched_note}"
+    fi
+}
+
+# ── cmd_sched_list ─────────────────────────────────────────────────────
+cmd_sched_list() {
+    local cur
+    cur="$(sched_current)"
+    local scheds=(
+        lavd:"latency-aware, built for gaming (Steam Deck)"
+        bpfland:"desktop responsiveness"
+        flash:"fair and predictable latency"
+        cosmos:"lightweight, cache-friendly"
+        rusty:"general purpose, load balancing"
+        p2dq:"fast, simple, good for throughput"
+    )
+    local item
+    for item in "${scheds[@]}"; do
+        local name="${item%%:*}" desc="${item#*:}"
+        if [ "$name" = "$cur" ]; then
+            printf '  * %s: %s\n' "$name" "$desc"
+        else
+            printf '    %s: %s\n' "$name" "$desc"
+        fi
+    done
+}
+
+# ── cmd_sched_set <name> [preset] [--save] ─────────────────────────────
+cmd_sched_set() {
+    local sched="$1" preset="auto" save=0
+
+    # Parse arguments
+    shift  # remove sched name
+    for a in "$@"; do
+        case "$a" in
+            --save) save=1 ;;
+            *)      preset="$a" ;;
+        esac
+    done
+
+    if ! validate_sched "$sched"; then
+        printf 'Error: invalid scheduler "%s"\n' "$sched" >&2
+        exit 2
+    fi
+
+    # Validate preset if given and non-default (auto is always accepted implicitly)
+    if [ "$preset" != "auto" ]; then
+        if ! validate_preset "$preset"; then
+            printf 'Error: invalid preset "%s"\n' "$preset" >&2
+            exit 2
+        fi
+    fi
+
+    # Check sched_ext support
+    if ! sched_supported; then
+        _red; printf 'this kernel has no sched_ext\n' >&2; _reset
+        exit 1
+    fi
+
+    local action="sched-run"
+    if [ "$save" = 1 ]; then
+        action="sched-save"
+    fi
+
+    if run_root "$action" "$sched" "$preset"; then
+        refresh_bar
+        printf 'Scheduler: %s (preset %s)%s\n' "$sched" "$preset" "$([ "$save" = 1 ] && echo ', saved as the boot default')"
+        notify "Scheduler: $sched" "preset $preset"
+    else
+        refresh_bar
+        _red; printf 'Error: could not switch the scheduler to %s\n' "$sched" >&2; _reset
+        notify "Scheduler change failed" "Run 'ddctl doctor' in a terminal for details"
+        exit 1
+    fi
+}
+
+# ── cmd_sched_off [--save] ─────────────────────────────────────────────
+cmd_sched_off() {
+    local save=0
+    for a in "$@"; do
+        [ "$a" = "--save" ] && save=1
+    done
+
+    if ! sched_supported; then
+        _red; printf 'this kernel has no sched_ext\n' >&2; _reset
+        exit 1
+    fi
+
+    local action="sched-off"
+    if [ "$save" = 1 ]; then
+        action="sched-save-off"
+    fi
+
+    if run_root "$action"; then
+        refresh_bar
+        printf 'sched_ext off: the kernel scheduler (EEVDF) is in charge%s\n' "$([ "$save" = 1 ] && echo ', also after reboot')"
+        notify "Scheduler: kernel EEVDF" "sched_ext is off"
+    else
+        _red; printf 'Error: could not turn sched_ext off\n' >&2; _reset
+        exit 1
+    fi
+}
+
+# ── _doctor_check_name: green/yellow/red label ─────────────────────────
+_doctor_ok()   { _green;  printf '  [OK]     %s: %s\n' "$1" "$2";   _reset; }
+_doctor_warn() { _yellow; printf '  [WARN]   %s: %s\n' "$1" "$2";  _reset; }
+_doctor_fail() { _red;    printf '  [FAIL]   %s: %s\n' "$1" "$2";  _reset; }
+
+# ── cmd_doctor ─────────────────────────────────────────────────────────
+cmd_doctor() {
+    local ok=0 warn=0 fail=0
+
+    # sched_ext check
+    if sched_supported; then
+        local cur_sched
+        cur_sched="$(sched_current)"
+        _doctor_ok "sched_ext" "supported, current: ${cur_sched}"
+        (( ok++ ))
+    else
+        _doctor_fail "sched_ext" "not supported"
+        printf '         fix: use a kernel with CONFIG_SCHED_CLASS_EXT\n'
+        (( fail++ ))
+    fi
+
+    # NTSYNC
+    if [ -e /dev/ntsync ]; then
+        # Check readable and writable by this user
+        if [ -r /dev/ntsync ] && [ -w /dev/ntsync ]; then
+            _doctor_ok "NTSYNC" "/dev/ntsync is accessible"
+            (( ok++ ))
+        else
+            _doctor_fail "NTSYNC" "/dev/ntsync exists but not readable/writable"
+            printf '         fix: sudo modprobe ntsync\n'
+            (( fail++ ))
+        fi
+    else
+        _doctor_warn "NTSYNC" "/dev/ntsync does not exist"
+        printf '         fix: sudo modprobe ntsync\n'
+        (( warn++ ))
+    fi
+
+    # zram swap
+    local zram_found=0
+    if [ -f /proc/swaps ]; then
+        while IFS=' ' read -r dev _rest; do
+            case "$dev" in
+                /dev/zram*) zram_found=1 ;;
+            esac
+        done < /proc/swaps
+    fi
+    if [ "$zram_found" = 1 ]; then
+        _doctor_ok "zram swap" "active"
+        (( ok++ ))
+    else
+        _doctor_warn "zram swap" "not active"
+        printf '         fix: sudo systemctl restart systemd-zram-setup@zram0 (config: /usr/lib/systemd/zram-generator.conf)\n'
+        (( warn++ ))
+    fi
+
+    # zswap
+    if [ -f /sys/module/zswap/parameters/enabled ]; then
+        local zsw
+        zsw="$(cat /sys/module/zswap/parameters/enabled 2>/dev/null)" || true
+        if [ "$zsw" = "N" ]; then
+            _doctor_ok "zswap" "disabled"
+            (( ok++ ))
+        else
+            _doctor_warn "zswap" "enabled (zram+zswap compresses twice)"
+            printf '         fix: echo N | sudo tee /sys/module/zswap/parameters/enabled\n'
+            (( warn++ ))
+        fi
+    else
+        _doctor_ok "zswap" "not present on this kernel"
+        (( ok++ ))
+    fi
+
+    # TCP BBR
+    if [ -f /proc/sys/net/ipv4/tcp_congestion_control ]; then
+        local tcp_cc
+        tcp_cc="$(cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null)" || true
+        if [ "$tcp_cc" = "bbr" ]; then
+            _doctor_ok "TCP BBR" "congestion control set"
+            (( ok++ ))
+        else
+            _doctor_fail "TCP BBR" "not using BBR (current: ${tcp_cc})"
+            printf '         fix: sudo sysctl net.ipv4.tcp_congestion_control=bbr\n'
+            (( fail++ ))
+        fi
+    fi
+
+    # vm.max_map_count
+    if [ -f /proc/sys/vm/max_map_count ]; then
+        local mmc
+        mmc="$(cat /proc/sys/vm/max_map_count 2>/dev/null)" || true
+        if [ "${mmc:-0}" -ge 1048576 ] 2>/dev/null; then
+            _doctor_ok "vm.max_map_count" "$mmc (>= 1048576)"
+            (( ok++ ))
+        else
+            _doctor_fail "vm.max_map_count" "$mmc (< 1048576, some games crash)"
+            printf '         fix: sudo sysctl vm.max_map_count=1048576\n'
+            (( fail++ ))
+        fi
+    fi
+
+    # MGLRU
+    if [ -f /sys/kernel/mm/lru_gen/enabled ]; then
+        local mglru
+        mglru="$(cat /sys/kernel/mm/lru_gen/enabled 2>/dev/null)" || true
+        if [ "$mglru" != "0x0000" ]; then
+            _doctor_ok "MGLRU" "enabled (${mglru})"
+            (( ok++ ))
+        else
+            _doctor_warn "MGLRU" "disabled (0x0000)"
+            printf '         fix: echo y | sudo tee /sys/kernel/mm/lru_gen/enabled\n'
+            (( warn++ ))
+        fi
+    fi
+
+    # split-lock mitigation
+    if [ -f /proc/sys/kernel/split_lock_mitigate ]; then
+        local slm
+        slm="$(cat /proc/sys/kernel/split_lock_mitigate 2>/dev/null)" || true
+        if [ "$slm" = "0" ]; then
+            _doctor_ok "split-lock mitigation" "disabled (good for performance)"
+            (( ok++ ))
+        else
+            _doctor_warn "split-lock mitigation" "enabled (${slm}, may impact performance)"
+            printf '         fix: sudo sysctl kernel.split_lock_mitigate=0\n'
+            (( warn++ ))
+        fi
+    fi
+
+    # GameMode
+    if command -v gamemoderun >/dev/null 2>&1; then
+        _doctor_ok "GameMode" "installed"
+        (( ok++ ))
+    else
+        _doctor_warn "GameMode" "not installed"
+        printf '         fix: sudo zypper install gamemode\n'
+        (( warn++ ))
+    fi
+
+    # Vulkan
+    if command -v vulkaninfo >/dev/null 2>&1; then
+        local dev_names
+        dev_names="$(vulkaninfo --summary 2>/dev/null | grep 'deviceName' | sed 's/.*= //' | paste -sd ',' | sed 's/,/, /g')" || true
+        if [ -n "$dev_names" ]; then
+            _doctor_ok "Vulkan" "devices: ${dev_names}"
+            (( ok++ ))
+        else
+            _doctor_fail "Vulkan" "no devices found"
+            printf '         fix: check Vulkan driver installation\n'
+            (( fail++ ))
+        fi
+    else
+        _doctor_warn "Vulkan" "vulkaninfo not installed"
+        printf '         fix: sudo zypper install vulkan-tools\n'
+        (( warn++ ))
+    fi
+
+    # Power profiles
+    if command -v powerprofilesctl >/dev/null 2>&1; then
+        local profiles
+        profiles="$(powerprofilesctl list 2>/dev/null | sed -n 's/^[* ] \([a-z-]*\):$/\1/p' | paste -sd ',' | sed 's/,/, /g')" || true
+        if profile_has performance; then
+            _doctor_ok "power profiles" "$profiles"
+            (( ok++ ))
+        else
+            _doctor_warn "power profiles" "${profiles:-none}: no performance profile, so Gaming mode keeps balanced"
+            printf '         fix: normal on VMs and some laptops (the CPU driver has none); the scheduler still switches\n'
+            (( warn++ ))
+        fi
+    fi
+
+    # I/O schedulers
+    local io_devs=()
+    local disk_found=0
+    for f in /sys/block/nvme*/queue/scheduler /sys/block/sd*/queue/scheduler /sys/block/vd*/queue/scheduler; do
+        if [ -f "$f" ]; then
+            local dev_name
+            dev_name="$(basename "$(dirname "$f")")"
+            local active
+            active="$(sed -n 's/.*\[\([^]]*\)\].*/\1/p' "$f" 2>/dev/null)" || true
+            io_devs+=("${dev_name}=${active}")
+            disk_found=1
+        fi
+    done
+    if [ "$disk_found" = 1 ]; then
+        for entry in "${io_devs[@]}"; do
+            local dev="${entry%%=*}" sched="${entry#*=}"
+            _doctor_ok "I/O ${dev}" "$sched"
+            (( ok++ ))
+        done
+    else
+        _doctor_ok "I/O schedulers" "no disks found"
+        (( ok++ ))
+    fi
+
+    # Summary line
+    printf '\n%d ok, %d warnings, %d failures\n' "$ok" "$warn" "$fail"
+}
+
+# ── cmd_waybar ─────────────────────────────────────────────────────────
+cmd_waybar() {
+    local mode profile sched class_name icon mode_display
+
+    profile="$(profile_current)"
+    mode="$(mode_current "$profile")"
+    case "$mode" in
+        gaming)   icon="${ICON_GAMING}";  class_name="gaming" ;;
+        battery)  icon="${ICON_BATTERY}"; class_name="battery" ;;
+        *)        icon="${ICON_BALANCED}";class_name="balanced" ;;
+    esac
+
+    sched="$(sched_current)"
+
+    # Escape " and \ in values for JSON
+    profile="${profile//\\/\\\\}"
+    profile="${profile//\"/\\\"}"
+    mode_display="$mode"
+    case "$mode" in
+        gaming)   mode_display="GAME" ;;
+        battery)  mode_display="BATT" ;;
+        *)        mode_display="BAL" ;;
+    esac
+
+    # Build tooltip: Mode, Power, Scheduler with \n JSON newlines
+    local tooltip_mode="$mode_display"
+    local tooltip_sched="$sched"
+    tooltip_mode="${tooltip_mode//\\/\\\\}"; tooltip_mode="${tooltip_mode//\"/\\\"}"
+    tooltip_sched="${tooltip_sched//\\/\\\\}"; tooltip_sched="${tooltip_sched//\"/\\\"}"
+
+    printf '{"text":"%s %s %s","tooltip":"Dust Devil: %s mode\\nPower: %s\\nScheduler: %s\\nClick for the menu","class":"%s"}\n' \
+        "$icon" "$mode_display" "$sched" \
+        "$tooltip_mode" "$profile" "$tooltip_sched" \
+        "$class_name"
+}
+
+# ── cmd_menu ───────────────────────────────────────────────────────────
+cmd_menu() {
+    if ! command -v fuzzel >/dev/null 2>&1; then
+        notify "Dust Devil" "fuzzel is not installed"
+        exit 0
+    fi
+
+    local lines=(
+        "${ICON_GAMING}  Gaming mode"
+        "${ICON_BALANCED}  Balanced mode"
+        "${ICON_BATTERY}  Battery mode"
+        "${ICON_SCHED}  Scheduler: lavd"
+        "${ICON_SCHED}  Scheduler: bpfland"
+        "${ICON_SCHED}  Scheduler: flash"
+        "${ICON_SCHED}  Scheduler: cosmos"
+        "${ICON_SCHED}  Scheduler: off (kernel EEVDF)"
+        "${ICON_DOCTOR}  System doctor"
+    )
+
+    local sel
+    sel="$(printf '%s\n' "${lines[@]}" | fuzzel --dmenu --prompt "Dust Devil > " --lines 9 2>/dev/null)" || true
+
+    [ -z "$sel" ] && exit 0
+
+    case "$sel" in
+        *"Gaming mode"*)     cmd_mode gaming ;;
+        *"Balanced mode"*)   cmd_mode balanced ;;
+        *"Battery mode"*)    cmd_mode battery ;;
+        *"Scheduler: lavd"*) cmd_sched_set lavd auto ;;
+        *"Scheduler: bpfland"*) cmd_sched_set bpfland auto ;;
+        *"Scheduler: flash"*) cmd_sched_set flash auto ;;
+        *"Scheduler: cosmos"*) cmd_sched_set cosmos auto ;;
+        *"off (kernel EEVDF)"*) cmd_sched_off ;;
+        *"System doctor"*)   alacritty --hold -e ddctl doctor & ;;
+    esac
+}
+
+# ── cmd_game_hook <start|end> ─────────────────────────────────────────
+cmd_game_hook() {
+    local action="$1"
+    local state_file="${XDG_RUNTIME_DIR:-/tmp}/ddctl-pregame"
+
+    case "$action" in
+        start)
+            # If state file does NOT exist, save current state and switch to gaming
+            if [ ! -f "$state_file" ]; then
+                printf 'mode=%s\n' "$(mode_current)" > "$state_file"
+                printf 'sched=%s\n' "$(sched_current)" >> "$state_file"
+                cmd_mode gaming --quiet
+                notify "Game on" "Gaming mode until you quit"
+            fi
+            ;;
+        end)
+            # If state file exists, restore and clean up
+            if [ -f "$state_file" ]; then
+                local saved_mode saved_sched
+                saved_mode="$(grep '^mode=' "$state_file" | head -1 | cut -d= -f2)" || true
+                saved_sched="$(grep '^sched=' "$state_file" | head -1 | cut -d= -f2)" || true
+
+                if [ -n "$saved_mode" ]; then
+                    cmd_mode "$saved_mode" --quiet
+                fi
+
+                # cmd_mode put lavd back; restore a different scheduler (or none) if one ran before
+                if sched_supported; then
+                    if [ "$saved_sched" = "eevdf" ]; then
+                        run_root sched-off || true
+                    elif [ "$saved_sched" != "lavd" ] && validate_sched "$saved_sched"; then
+                        run_root sched-run "$saved_sched" auto || true
+                    fi
+                fi
+
+                rm -f "$state_file"
+                notify "Game over" "Back to ${saved_mode} mode"
+            fi
+            ;;
+    esac
+
+    exit 0
+}
+
+# ── main: dispatch subcommands ─────────────────────────────────────────
+main() {
+    if [ $# -eq 0 ]; then
+        cmd_help >&2
+        exit 2
+    fi
+
+    local subcmd="$1"
+    shift
+
+    case "$subcmd" in
+        help|-h|--help)       cmd_help ;;
+        status)               cmd_status ;;
+        mode)                 cmd_mode "$@" ;;
+        sched)
+            if [ "${1:-}" = "list" ]; then
+                cmd_sched_list
+            elif [ "${1:-}" = "off" ]; then
+                shift
+                cmd_sched_off "$@"
+            else
+                # sched <name> [preset] [--save]
+                if [ $# -lt 1 ]; then
+                    printf 'Error: sched requires a scheduler name\n' >&2
+                    exit 2
+                fi
+                local sname="$1"
+                shift
+                cmd_sched_set "$sname" "$@"
+            fi
+            ;;
+        doctor)               cmd_doctor ;;
+        waybar)               cmd_waybar ;;
+        menu)                 cmd_menu ;;
+        game-hook)
+            if [ $# -lt 1 ]; then
+                printf 'Error: game-hook requires start or end\n' >&2
+                exit 2
+            fi
+            cmd_game_hook "$1"
+            ;;
+        *)
+            printf 'Unknown subcommand: %s\n' "$subcmd" >&2
+            cmd_help >&2
+            exit 2
+            ;;
+    esac
+}
+
+main "$@"

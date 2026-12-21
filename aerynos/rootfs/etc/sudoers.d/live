@@ -1,0 +1,2 @@
+# Live session only: the live user can use sudo without a password.
+live ALL=(ALL) NOPASSWD: ALL
