@@ -27,7 +27,17 @@ window#waybar {
     color: #f6c177;
 }
 
-#window, #tray, #pulseaudio, #network, #cpu, #memory, #battery, #power-profiles-daemon {
+#custom-dustdevil {
+    padding: 0 10px;
+    margin: 3px 4px 3px 0;
+    border-radius: 8px;
+    color: #f4e6d4;
+    background: rgba(232, 163, 61, 0.18);
+}
+#custom-dustdevil.gaming { color: #1e1520; background: #e8a33d; }
+#custom-dustdevil.battery { color: #8fbf7f; background: rgba(143, 191, 127, 0.15); }
+
+#window, #tray, #pulseaudio, #network, #cpu, #memory, #battery {
     padding: 0 8px;
 }
 

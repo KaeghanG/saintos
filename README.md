@@ -2,7 +2,7 @@
 
 A tinkerer's playground built on **openSUSE Tumbleweed**, with the **Niri** scrolling tiling compositor, set up out of the box for **gaming** and **development**.
 
-> **Status: v0.1, early work in progress.** It builds a live ISO you can boot and try. There is no installer yet.
+> **Status: v0.2, early work in progress.** It builds a live ISO you can boot and try. There is no installer yet.
 
 ![Dust Devil OS live session: Niri with Waybar, the dusk wallpaper and the key overlay](docs/screenshot.png)
 
@@ -23,13 +23,44 @@ A tinkerer's playground built on **openSUSE Tumbleweed**, with the **Niri** scro
 
 Omarchy details are as of Omarchy 4.6 ([Linuxiac](https://linuxiac.com/arch-based-omarchy-4-6-adds-secure-boot-fortnite-and-local-ai-support/), [Phoronix](https://phoronix.com/news/Omarchy-4.6-rc2)).
 
-## What's in v0.1
+## What's in it
 
 - **Desktop:** Niri with Dust Devil defaults (desert-dusk accent, rounded corners, shadows, Omarchy-style keys), Waybar, fuzzel launcher, mako notifications, swaylock, Alacritty, greetd + tuigreet login
 - **Gaming:** Steam, GameMode, MangoHud, gamescope, Vulkan for AMD and Intel (64- and 32-bit)
 - **Dev and tinkering:** git, Neovim, Podman, distrobox, Flatpak with Flathub, opi, starship prompt, fish, btop, fastfetch
 - **Apps:** Firefox, Thunar, mpv, imv
 - Plain Tumbleweed repos, so updates come straight from openSUSE (`sudo zypper dup`)
+
+## Performance pack (v0.2)
+
+Tuning that gaming distros like SteamOS, CachyOS and Pop!_OS use, on top of Tumbleweed's kernel (already fully preemptible at 1000 Hz):
+
+| What | Why |
+|---|---|
+| **sched_ext + `scx_lavd`** CPU scheduler at boot | Latency-aware scheduler built for gaming on the Steam Deck. Follows the power profile. If it ever fails, the kernel falls back to its default scheduler on its own |
+| **Gaming mode on game launch** | GameMode switches to the performance power profile and `scx_lavd --performance` while a game runs, and puts everything back after |
+| **NTSYNC** loaded at boot | Windows-style sync in the kernel, so Wine and Proton games stutter less |
+| **zram** swap (half of RAM, zstd) | Compressed swap in RAM instead of a slow swap file. Tuned with swappiness 180 and page-cluster 0 |
+| **MGLRU** and THP `defer+madvise` | Smarter memory reclaim and no huge-page stalls when RAM fills up |
+| `vm.max_map_count` 2147483642, split-lock slowdown off | Same as SteamOS: fixes crashes and slowdowns in some games |
+| **BBR** + fq | Better download speed and lower latency on busy connections |
+| **BFQ** for hard drives and USB sticks | Desktop stays responsive during big copies (NVMe and SSDs keep the faster defaults) |
+| MangoHud in Dust Devil colors, GOverlay, LACT, 32-bit GameMode and MangoHud | FPS and frame-time overlay, a GUI to tune it, and GPU tuning for AMD and NVIDIA |
+
+### `ddctl`, the Dust Devil control tool
+
+Click the mode in the top-right of the bar, or press `Super+P`, for a menu. From a terminal:
+
+```bash
+ddctl status                 # mode, power profile, scheduler, zram, NTSYNC, GameMode
+ddctl mode gaming            # or balanced, battery
+ddctl sched list             # lavd, bpfland, flash, cosmos, rusty, p2dq
+ddctl sched bpfland --save   # switch scheduler and keep it after reboot
+ddctl sched off              # back to the kernel's own scheduler (EEVDF)
+ddctl doctor                 # check every tweak above and say how to fix what's off
+```
+
+Steam launch options: `dd-game %command%` adds GameMode (and so Gaming mode) plus the MangoHud overlay. `Right Shift+F12` hides the overlay, `Left Shift+F1` cycles the FPS limit.
 
 ## Keys
 
@@ -38,6 +69,7 @@ Omarchy details are as of Omarchy 4.6 ([Linuxiac](https://linuxiac.com/arch-base
 | `Super+Return` | Terminal (Alacritty) |
 | `Super+Space` | App launcher (fuzzel) |
 | `Super+B` / `Super+E` / `Super+G` | Firefox / Thunar / Steam |
+| `Super+P` | Dust Devil menu: modes and CPU schedulers |
 | `Super+O` | Overview of all workspaces |
 | `Super+Shift+/` | Show all keys |
 | `Super+Shift+E` | Log out |

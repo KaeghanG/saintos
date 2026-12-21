@@ -14,7 +14,7 @@
     </description>
 
     <preferences>
-        <version>0.1.0</version>
+        <version>0.2.0</version>
         <packagemanager>zypper</packagemanager>
         <locale>en_US</locale>
         <keytable>us</keytable>
@@ -119,7 +119,16 @@
         <!-- Gaming -->
         <package name="steam"/>
         <package name="gamemode"/>
+        <package name="libgamemode0-32bit"/>
+        <package name="libgamemodeauto0-32bit"/>
         <package name="mangohud"/>
+        <package name="mangohud-32bit"/>
+        <package name="goverlay"/>
+        <package name="lact"/>
+        <!-- Performance pack: sched_ext schedulers, zram swap, desktop notifications for ddctl -->
+        <package name="scx"/>
+        <package name="zram-generator"/>
+        <package name="libnotify-tools"/>
         <package name="gamescope"/>
         <package name="Mesa-vulkan-device-select"/>
         <package name="libvulkan_radeon"/>

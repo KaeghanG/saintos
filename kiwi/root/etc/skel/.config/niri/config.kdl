@@ -382,6 +382,7 @@ binds {
     Mod+B hotkey-overlay-title="Open the Browser: Firefox" { spawn "firefox"; }
     Mod+E hotkey-overlay-title="Open Files: Thunar" { spawn "thunar"; }
     Mod+G hotkey-overlay-title="Open Steam" { spawn "steam"; }
+    Mod+P hotkey-overlay-title="Dust Devil menu: modes and schedulers" { spawn "ddctl" "menu"; }
 
     // Use spawn-sh to run a shell command. Do this if you need pipes, multiple commands, etc.
     // Note: the entire command goes as a single argument. It's passed verbatim to `sh -c`.
