@@ -3,7 +3,7 @@
  "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
 <policyconfig>
   <vendor>SaintOS</vendor>
-  <vendor_url>https://github.com/KaeghanG/dust-devil-os</vendor_url>
+  <vendor_url>https://github.com/KaeghanG/saintos</vendor_url>
   <action id="org.saintos.saintctl">
     <description>Change the CPU scheduler</description>
     <message>Authentication is required to change the CPU scheduler</message>

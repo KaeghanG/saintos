@@ -9,7 +9,7 @@
 <image schemaversion="8.5" name="Dust-Devil-OS" displayname="Dust Devil OS">
     <description type="system">
         <author>Dust Devil OS contributors</author>
-        <contact>https://github.com/KaeghanG/dust-devil-os</contact>
+        <contact>https://github.com/KaeghanG/saintos</contact>
         <specification>Live ISO of Dust Devil OS: openSUSE Tumbleweed with Niri, tuned for gaming and development</specification>
     </description>
 
