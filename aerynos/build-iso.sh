@@ -160,7 +160,8 @@ build() {
 
     # Directories
     export BOOT="${TMPFS}/boot"
-    export CACHE="${WORK}/cached_stones"
+    # Downloaded .stone packages are kept between builds; STONE_CACHE moves them out of the source tree.
+    export CACHE="${STONE_CACHE:-${WORK}/cached_stones}"
     export MOUNT="${TMPFS}/mount"
     export AFSDIR="${TMPFS}/aerynosfs"
     CHROOT=(systemd-nspawn --as-pid2 --private-users=identity --user=0 --quiet)
