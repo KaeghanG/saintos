@@ -1,0 +1,35 @@
+/* Dust Devil OS: desert dusk palette. */
+* {
+    font-family: "JetBrains Mono", "Symbols Nerd Font", sans-serif;
+    font-size: 13px;
+    min-height: 0;
+}
+
+window#waybar {
+    background: rgba(30, 20, 28, 0.85);
+    color: #f1dfc4;
+}
+
+#workspaces button {
+    padding: 0 8px;
+    color: #b89f86;
+    border-radius: 6px;
+}
+
+#workspaces button.active,
+#workspaces button.focused {
+    background: #e8a33d;
+    color: #1e141c;
+}
+
+#clock {
+    font-weight: bold;
+    color: #f6c177;
+}
+
+#window, #tray, #pulseaudio, #network, #cpu, #memory, #battery, #power-profiles-daemon {
+    padding: 0 8px;
+}
+
+#battery.warning { color: #f6c177; }
+#battery.critical { color: #eb6f92; }

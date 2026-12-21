@@ -1,0 +1,12 @@
+# Dust Devil OS: the first login goes straight into Niri as the "live" user.
+# After logging out, tuigreet takes over.
+[terminal]
+vt = 1
+
+[default_session]
+command = "tuigreet --time --remember --remember-session --asterisks --greeting 'Welcome to Dust Devil OS' --cmd niri-session"
+user = "greeter"
+
+[initial_session]
+command = "niri-session"
+user = "live"

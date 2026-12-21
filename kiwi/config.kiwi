@@ -1,0 +1,149 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Dust Devil OS: openSUSE Tumbleweed + the Niri scrolling tiling compositor,
+    set up for gaming and development.
+
+    Build (on openSUSE Tumbleweed):  ./build.sh
+    KIWI docs: https://osinside.github.io/kiwi/
+-->
+<image schemaversion="8.5" name="Dust-Devil-OS" displayname="Dust Devil OS">
+    <description type="system">
+        <author>Dust Devil OS contributors</author>
+        <contact>https://github.com/KaeghanG/dust-devil-os</contact>
+        <specification>Live ISO of Dust Devil OS: openSUSE Tumbleweed with Niri, tuned for gaming and development</specification>
+    </description>
+
+    <preferences>
+        <version>0.1.0</version>
+        <packagemanager>zypper</packagemanager>
+        <locale>en_US</locale>
+        <keytable>us</keytable>
+        <timezone>UTC</timezone>
+        <rpm-excludedocs>true</rpm-excludedocs>
+        <rpm-check-signatures>false</rpm-check-signatures>
+        <!-- Hybrid live ISO: boots from USB or DVD, UEFI with Secure Boot (signed shim) or legacy BIOS. -->
+        <!-- zstd: much faster to build and to boot than xz, for a slightly bigger ISO. -->
+        <type image="iso" primary="true" flags="dmsquash" firmware="uefi" kernelcmdline="quiet" mediacheck="false" publisher="Dust Devil OS" volid="DUSTDEVIL" squashfscompression="zstd">
+            <bootloader name="grub2" output_console="gfxterm" input_console="console" timeout="5"/>
+        </type>
+    </preferences>
+
+    <!-- Plain Tumbleweed repos: Dust Devil OS follows Tumbleweed snapshots. imageinclude keeps them in the image. -->
+    <repository type="rpm-md" alias="repo-oss" imageinclude="true">
+        <source path="https://download.opensuse.org/tumbleweed/repo/oss/"/>
+    </repository>
+    <repository type="rpm-md" alias="repo-non-oss" imageinclude="true">
+        <source path="https://download.opensuse.org/tumbleweed/repo/non-oss/"/>
+    </repository>
+    <repository type="rpm-md" alias="repo-update" imageinclude="true">
+        <source path="https://download.opensuse.org/update/tumbleweed/"/>
+    </repository>
+    <repository type="rpm-md" alias="repo-openh264" imageinclude="true">
+        <source path="http://codecs.opensuse.org/openh264/openSUSE_Tumbleweed/"/>
+    </repository>
+
+    <packages type="bootstrap">
+        <package name="udev"/>
+        <package name="filesystem"/>
+        <package name="glibc-locale-base"/>
+        <package name="ca-certificates-mozilla"/>
+        <package name="openSUSE-release"/>
+        <!-- Name the real tools, or the solver picks busybox stand-ins that later conflict with them. -->
+        <package name="grep"/>
+        <package name="gzip"/>
+        <package name="xz"/>
+        <!-- openSUSE's own service defaults (otherwise the solver may pick another flavour's, such as Aeon's). -->
+        <package name="systemd-presets-branding-openSUSE"/>
+        <package name="systemd-default-settings-branding-openSUSE"/>
+    </packages>
+
+    <packages type="image">
+        <!-- Base system -->
+        <package name="patterns-base-base"/>
+        <package name="kernel-default"/>
+        <package name="kernel-firmware-all"/>
+        <package name="ucode-intel"/>
+        <package name="ucode-amd"/>
+        <package name="dracut"/>
+        <package name="shim"/>
+        <package name="grub2"/>
+        <package name="grub2-x86_64-efi"/>
+        <package name="grub2-i386-pc"/>
+        <package name="sudo"/>
+        <package name="NetworkManager"/>
+        <package name="NetworkManager-tui"/>
+        <!-- `ip` is needed by dracut's network modules (KIWI's live ISO boot includes livenet). -->
+        <package name="iproute2"/>
+        <package name="iputils"/>
+        <package name="bluez"/>
+        <package name="pipewire"/>
+        <package name="pipewire-pulseaudio"/>
+        <package name="pipewire-alsa"/>
+        <package name="wireplumber"/>
+        <package name="power-profiles-daemon"/>
+
+        <!-- Desktop: Niri and its helpers -->
+        <package name="niri"/>
+        <package name="xwayland-satellite"/>
+        <package name="greetd"/>
+        <package name="tuigreet"/>
+        <package name="waybar"/>
+        <package name="fuzzel"/>
+        <package name="mako"/>
+        <package name="swaylock"/>
+        <package name="swayidle"/>
+        <package name="swaybg"/>
+        <package name="alacritty"/>
+        <package name="xdg-desktop-portal-gnome"/>
+        <package name="xdg-desktop-portal-gtk"/>
+        <package name="gnome-keyring"/>
+        <package name="polkit-gnome"/>
+        <package name="NetworkManager-applet"/>
+        <package name="blueman"/>
+        <package name="brightnessctl"/>
+        <package name="playerctl"/>
+        <package name="wl-clipboard"/>
+        <package name="grim"/>
+        <package name="slurp"/>
+        <package name="thunar"/>
+        <package name="imv"/>
+        <package name="mpv"/>
+        <package name="MozillaFirefox"/>
+        <package name="google-noto-sans-fonts"/>
+        <package name="jetbrains-mono-fonts"/>
+        <package name="nerdfonts-symbolsonly-fonts"/>
+        <package name="fontawesome-fonts"/>
+        <package name="adwaita-icon-theme"/>
+        <package name="papirus-icon-theme"/>
+
+        <!-- Gaming -->
+        <package name="steam"/>
+        <package name="gamemode"/>
+        <package name="mangohud"/>
+        <package name="gamescope"/>
+        <package name="Mesa-vulkan-device-select"/>
+        <package name="libvulkan_radeon"/>
+        <package name="libvulkan_intel"/>
+        <package name="libvulkan_radeon-32bit"/>
+        <package name="libvulkan_intel-32bit"/>
+        <package name="Mesa-dri-32bit"/>
+        <package name="vulkan-tools"/>
+
+        <!-- Dev workspace and tinkering -->
+        <package name="git"/>
+        <package name="neovim"/>
+        <package name="podman"/>
+        <package name="distrobox"/>
+        <package name="flatpak"/>
+        <package name="opi"/>
+        <package name="snapper"/>
+        <package name="fastfetch"/>
+        <package name="btop"/>
+        <package name="starship"/>
+        <package name="fish"/>
+    </packages>
+
+    <packages type="iso">
+        <package name="dracut-kiwi-live"/>
+    </packages>
+</image>

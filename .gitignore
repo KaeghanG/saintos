@@ -1,0 +1,6 @@
+# KIWI build output
+/build/
+*.iso
+*.packages
+*.verified
+*.changes
