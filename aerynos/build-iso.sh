@@ -327,6 +327,7 @@ EOF
     printf 'timeout 3\ndefault live-os.conf\n' > "${MOUNT}/loader/loader.conf"
     cp -v "${BOOT}/kernel" "${MOUNT}/"
     cp -v "${BOOT}/initrd" "${MOUNT}/"
+    sync
     umount -Rlv "${MOUNT}"
 
     echo ">>> Run fsck on EFI image..."
