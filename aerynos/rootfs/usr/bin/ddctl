@@ -194,13 +194,17 @@ cmd_status() {
 }
 
 # ── cmd_mode <gaming|balanced|battery> [--quiet] ───────────────────────
-# The power profile follows the mode when the machine has it; the scheduler preset always does.
+# The power profile follows the mode when the machine has it; so does the CPU scheduler:
+#   gaming   -> scx_flash, performance mode: +5-16% 1% lows in CPU-bound games in 2026 tests, and it
+#               keeps game threads on the fast cores of Intel hybrid CPUs (scx_lavd did not always).
+#   balanced -> the kernel's own EEVDF scheduler (no sched_ext).
+#   battery  -> scx_lavd, powersave mode.
 cmd_mode() {
-    local mode="${1:-}" quiet=0 want_profile preset display_name real_profile a
+    local mode="${1:-}" quiet=0 want_profile sched preset display_name real_profile a
     case "$mode" in
-        gaming)   want_profile="performance"; preset="performance"; display_name="Gaming" ;;
-        balanced) want_profile="balanced";    preset="auto";        display_name="Balanced" ;;
-        battery)  want_profile="power-saver"; preset="powersave";   display_name="Battery" ;;
+        gaming)   want_profile="performance"; sched="flash"; preset="performance"; display_name="Gaming" ;;
+        balanced) want_profile="balanced";    sched="";      preset="";            display_name="Balanced" ;;
+        battery)  want_profile="power-saver"; sched="lavd";  preset="powersave";   display_name="Battery" ;;
         *)
             printf 'Error: invalid mode "%s" (use gaming, balanced or battery)\n' "$mode" >&2
             exit 2
@@ -223,11 +227,16 @@ cmd_mode() {
 
     local sched_note="kernel scheduler"
     if sched_supported; then
-        if run_root sched-run lavd "$preset"; then
-            sched_note="lavd $preset"
+        if [ -z "$sched" ]; then
+            if [ "$(sched_current)" != "eevdf" ] && ! run_root sched-off; then
+                sched_note="scheduler change failed"
+                _red; printf 'Error: could not turn sched_ext off\n' >&2; _reset
+            fi
+        elif run_root sched-run "$sched" "$preset"; then
+            sched_note="$sched $preset"
         else
             sched_note="scheduler change failed"
-            _red; printf 'Error: could not switch the scheduler to lavd %s\n' "$preset" >&2; _reset
+            _red; printf 'Error: could not switch the scheduler to %s %s\n' "$sched" "$preset" >&2; _reset
         fi
     fi
 
@@ -635,11 +644,11 @@ cmd_game_hook() {
                     cmd_mode "$saved_mode" --quiet
                 fi
 
-                # cmd_mode put lavd back; restore a different scheduler (or none) if one ran before
-                if sched_supported; then
+                # cmd_mode set that mode's scheduler; put back a different one (or none) if it ran before
+                if sched_supported && [ "$(sched_current)" != "$saved_sched" ]; then
                     if [ "$saved_sched" = "eevdf" ]; then
                         run_root sched-off || true
-                    elif [ "$saved_sched" != "lavd" ] && validate_sched "$saved_sched"; then
+                    elif validate_sched "$saved_sched"; then
                         run_root sched-run "$saved_sched" auto || true
                     fi
                 fi

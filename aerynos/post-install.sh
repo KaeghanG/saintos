@@ -45,10 +45,12 @@ enable_unit() {
 for unit in greetd.service NetworkManager.service bluetooth.service power-profiles-daemon.service lactd.service; do
     enable_unit "$unit"
 done
-# Another display manager would fight greetd for the screen.
-for dm in gdm.service sddm.service lightdm.service; do
+# Another display manager, or aerynOS's kmscon console on tty1, would fight greetd for the screen.
+for dm in gdm.service sddm.service lightdm.service kmsconvt@tty1.service getty@tty1.service; do
     systemctl disable "$dm" 2>/dev/null || true
 done
+# Nothing in the live session needs the network before login; this only slows boot.
+systemctl disable NetworkManager-wait-online.service 2>/dev/null || true
 systemctl set-default graphical.target
 # nvidia-persistenced keeps the dGPU awake, which defeats laptop power-down (NVIDIA advises against it here).
 systemctl disable nvidia-persistenced.service 2>/dev/null || true

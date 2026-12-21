@@ -1,85 +1,126 @@
 #!/bin/bash
 # ddctl-helper: the only part of ddctl that runs as root (through pkexec).
 # It accepts a fixed set of commands and checks every argument against an allow-list.
+# On aerynOS the sched_ext schedulers are run by scx_loader (a D-Bus service); this helper drives it
+# with scxctl and edits its config file for the boot default.
 #   sched-run <sched> <preset>    switch now, until reboot
 #   sched-off                     stop sched_ext now (kernel default scheduler), until reboot
 #   sched-save <sched> <preset>   make it the boot default and switch now
 #   sched-save-off                boot without sched_ext and stop it now
+
 set -euo pipefail
 PATH=/usr/sbin:/usr/bin
 umask 022
 
 die() { echo "ddctl-helper: $*" >&2; exit 2; }
-[ "$(id -u)" -eq 0 ] || die "must run as root"
+[ "$(id -u)" = 0 ] || die "must run as root"
 
-DROPIN_DIR=/run/systemd/system/scx.service.d
-DROPIN="$DROPIN_DIR/50-ddctl.conf"
-DEFAULTS=/etc/default/scx
+CONFIG=/etc/scx_loader/config.toml
 
-# Command-line flags for a scheduler + preset. Only lavd, bpfland and cosmos have power flags.
-flags_for() {
-    case "$1:$2" in
-        lavd:auto)                              echo "--autopower" ;;
-        lavd:performance)                       echo "--performance" ;;
-        lavd:powersave)                         echo "--powersave" ;;
-        bpfland:performance|cosmos:performance) echo "-m performance" ;;
-        bpfland:powersave|cosmos:powersave)     echo "-m powersave" ;;
-        *)                                      echo "" ;;
+check_args() {
+    local sched="${1}"
+    local preset="${2}"
+    case "${sched}" in
+        lavd|bpfland|flash|cosmos|rusty|p2dq) ;;
+        *) die "unknown scheduler '${sched}'" ;;
+    esac
+    case "${preset}" in
+        auto|performance|powersave|default) ;;
+        *) die "unknown preset '${preset}'" ;;
+    esac
+    [ -x "/usr/bin/scx_${sched}" ] || die "scx_${sched} is not installed"
+    [ -e /sys/kernel/sched_ext/state ] || die "this kernel has no sched_ext"
+    [ -x /usr/bin/scxctl ] || die "scxctl is not installed"
+}
+
+mode_for() {
+    local preset="${1}"
+    case "${preset}" in
+        auto|default) echo "auto" ;;
+        performance)  echo "gaming" ;;
+        powersave)    echo "powersave" ;;
     esac
 }
 
-check_args() {
-    case "${1:-}" in lavd|bpfland|flash|cosmos|rusty|p2dq) ;; *) die "unknown scheduler '${1:-}'" ;; esac
-    case "${2:-}" in auto|performance|powersave|default) ;; *) die "unknown preset '${2:-}'" ;; esac
-    [ -x "/usr/bin/scx_$1" ] || die "scx_$1 is not installed"
-    [ -e /sys/kernel/sched_ext/state ] || die "this kernel has no sched_ext"
+mode_title() {
+    local mode="${1}"
+    case "${mode}" in
+        auto)       echo "Auto" ;;
+        gaming)     echo "Gaming" ;;
+        powersave)  echo "PowerSave" ;;
+        *)          echo "Auto" ;;
+    esac
 }
 
-# Wait up to 5 s for the scheduler to attach, so callers get a real success or failure.
+sched_enabled() {
+    grep -q '^enabled' /sys/kernel/sched_ext/state 2>/dev/null
+}
+
+# Wait until the requested scheduler is the one attached (root/ops starts with its name, e.g.
+# "flash_..."), not just any scheduler: during a switch the old one is still enabled for a moment.
 wait_enabled() {
-    for _ in 1 2 3 4 5 6 7 8 9 10; do
-        grep -q '^enabled' /sys/kernel/sched_ext/state 2>/dev/null && return 0
+    local want="${1}" ops i=0
+    while [ "${i}" -lt 10 ]; do
+        ops="$(cat /sys/kernel/sched_ext/root/ops 2>/dev/null || true)"
+        if sched_enabled && [ "${ops%%_*}" = "${want}" ]; then return 0; fi
         sleep 0.5
+        i=$(( i + 1 ))
     done
     echo "ddctl-helper: the scheduler did not start. Last log lines:" >&2
-    journalctl -u scx.service -n 5 --no-pager >&2 || true
+    journalctl -u scx_loader.service -n 5 --no-pager >&2 || true
     return 1
 }
 
-restart_scx() {
-    systemctl daemon-reload
-    systemctl reset-failed scx.service 2>/dev/null || true
-    systemctl restart scx.service
-    wait_enabled
+wait_disabled() {
+    local i=0
+    while [ "${i}" -lt 10 ]; do
+        if ! sched_enabled; then return 0; fi
+        sleep 0.5
+        i=$(( i + 1 ))
+    done
+    echo "ddctl-helper: sched_ext is still enabled" >&2
+    return 1
+}
+
+run_sched() {
+    local sched="${1}"
+    local preset="${2}"
+    if sched_enabled; then
+        scxctl switch --sched "scx_${sched}" --mode "$(mode_for "${preset}")" >/dev/null || die "failed to switch scheduler"
+    else
+        scxctl start --sched "scx_${sched}" --mode "$(mode_for "${preset}")" >/dev/null || die "failed to start scheduler"
+    fi
+    wait_enabled "${sched}"
+}
+
+stop_sched() {
+    if sched_enabled; then
+        scxctl stop >/dev/null || true
+        wait_disabled
+    fi
+}
+
+write_config() {
+    local sched="${1:-}"
+    local preset="${2:-}"
+    mkdir -p /etc/scx_loader 2>/dev/null || true
+    {
+        echo '# Written by ddctl. scx_loader reads this file instead of /usr/share/defaults/scx_loader/config.toml.'
+        echo '# With no default_sched, the kernel'\''s own scheduler (EEVDF) runs until something starts one.'
+        if [ -n "${sched}" ]; then
+            echo "default_sched = \"scx_${sched}\""
+        fi
+        local mtitle
+        mtitle="$(mode_title "$(mode_for "${preset:-auto}")")"
+        echo "default_mode = \"${mtitle}\""
+    } > "${CONFIG}.tmp"
+    mv -f "${CONFIG}.tmp" "${CONFIG}"
 }
 
 case "${1:-}" in
-    sched-run)
-        check_args "${2:-}" "${3:-}"
-        mkdir -p "$DROPIN_DIR"
-        printf '# Written by ddctl, gone after reboot.\n[Service]\nExecStart=\nExecStart=/usr/bin/scx_%s %s\n' \
-            "$2" "$(flags_for "$2" "$3")" > "$DROPIN"
-        restart_scx
-        ;;
-    sched-off)
-        rm -f "$DROPIN"
-        systemctl daemon-reload
-        systemctl stop scx.service
-        ;;
-    sched-save)
-        check_args "${2:-}" "${3:-}"
-        printf "# Written by ddctl. The sched_ext scheduler that scx.service starts at boot.\nSCX_SCHEDULER=scx_%s\nSCX_FLAGS='%s'\n" \
-            "$2" "$(flags_for "$2" "$3")" > "$DEFAULTS"
-        rm -f "$DROPIN"
-        systemctl enable scx.service >/dev/null 2>&1
-        restart_scx
-        ;;
-    sched-save-off)
-        rm -f "$DROPIN"
-        systemctl daemon-reload
-        systemctl disable --now scx.service >/dev/null 2>&1
-        ;;
-    *)
-        die "usage: ddctl-helper sched-run|sched-save <sched> <preset> | sched-off | sched-save-off"
-        ;;
+    sched-run)      check_args "${2:-}" "${3:-}"; run_sched "${2}" "${3}" ;;
+    sched-off)      [ -e /sys/kernel/sched_ext/state ] || die "this kernel has no sched_ext"; stop_sched ;;
+    sched-save)     check_args "${2:-}" "${3:-}"; write_config "${2}" "${3}"; run_sched "${2}" "${3}" ;;
+    sched-save-off) write_config; stop_sched ;;
+    *) die "usage: ddctl-helper sched-run|sched-save <sched> <preset> | sched-off | sched-save-off" ;;
 esac

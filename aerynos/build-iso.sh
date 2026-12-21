@@ -287,14 +287,13 @@ EOF
         fi
     done < <(cd "${WORK}/rootfs" && find . -mindepth 1 -print0)
 
-    # Run post-install script inside the image root
+    # Run post-install script inside the image root. It is bind-mounted read-only rather than copied:
+    # systemd-nspawn gives the container a fresh /tmp, and nothing has to be cleaned out of the image.
     if test -f "${WORK}/post-install.sh"; then
         echo ">>> Running post-install.sh ..."
-        cp "${WORK}/post-install.sh" "${AFSDIR}/tmp/post-install.sh"
-        chmod +x "${AFSDIR}/tmp/post-install.sh"
         time "${CHROOT[@]}" --setenv="NAME=${NAME}" --setenv="ID=${ID}" --setenv="VERSION=${VERSION}" \
-            -D "${AFSDIR}" /usr/bin/bash /tmp/post-install.sh || die_and_cleanup "post-install.sh failed!"
-        rm -f "${AFSDIR}/tmp/post-install.sh"
+            --bind-ro="${WORK}/post-install.sh:/run/post-install.sh" \
+            -D "${AFSDIR}" /usr/bin/bash /run/post-install.sh || die_and_cleanup "post-install.sh failed!"
     fi
 
 

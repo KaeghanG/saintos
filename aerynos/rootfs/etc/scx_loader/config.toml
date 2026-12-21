@@ -1,0 +1,6 @@
+# scx_loader reads this file instead of /usr/share/defaults/scx_loader/config.toml.
+# No default_sched: the kernel's own scheduler (EEVDF) runs at boot. aerynOS starts scx_lavd --autopower
+# instead, but in 2026 tests on Intel hybrid laptops lavd sometimes put game threads on E-cores.
+# Gaming mode (ddctl, and GameMode whenever a game runs) switches to scx_flash in performance mode.
+# `ddctl sched <name> --save` rewrites this file to pick a boot scheduler.
+default_mode = "Auto"
