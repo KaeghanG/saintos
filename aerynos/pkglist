@@ -1,5 +1,5 @@
 # Packages for the live ISO, installed with moss from the aerynOS repository.
-# Every name was checked against the unstable index on 2026-12-21.
+# Every name was checked with `moss pkg info` against the unstable index on 2026-12-21.
 
 #--- aerynOS base (from img-tests pkglist-base and shared-desktop-base)
 pkgset-aeryn-base
@@ -18,8 +18,9 @@ sof-firmware
 dmidecode
 usbutils
 
-#--- Kernel: aerynOS's LLVM-built gaming kernel, plus firmware
-linux-gaming
+#--- Kernel. linux-stable, not linux-gaming: the gaming kernel has the same scheduler config and only
+# adds handheld patches, and nvidia-graphics-driver pulls in the stable-kernel modules anyway.
+linux-stable
 linux-firmware
 linux-firmware-amd
 linux-firmware-intel
@@ -28,8 +29,8 @@ linux-firmware-nvidia
 linux-firmware-realtek
 linux-firmware-mediatek
 
-#--- NVIDIA (open modules are the only option on RTX 50; built for linux-gaming)
-nvidia-open-gpu-kernel-modules-gaming
+#--- NVIDIA (open modules are the only option on RTX 50; built for linux-stable)
+nvidia-open-gpu-kernel-modules
 nvidia-graphics-driver
 nvidia-graphics-driver-32bit
 nvidia-vaapi-driver
@@ -52,7 +53,7 @@ xdg-desktop-portal-gtk
 gnome-keyring
 xdg-user-dirs
 xdg-utils
-wl-clipboard
+wl-clipboard-rs
 grim
 slurp
 brightnessctl
@@ -64,7 +65,7 @@ libnotify
 jq
 
 #--- Fonts used by the Waybar, Alacritty, fuzzel and mako configs
-font-jetbrains-mono
+font-jetbrains-mono-ttf
 font-symbols-nerd
 font-awesome
 font-hack

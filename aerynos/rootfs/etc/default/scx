@@ -1,7 +1,0 @@
-# Dust Devil OS: the sched_ext CPU scheduler that scx.service starts at boot.
-# Change it with `ddctl sched <name> --save` (or `ddctl sched off --save`), or edit this file.
-# scx_lavd is latency-aware and was built for gaming on the Steam Deck. --autopower makes it
-# follow the power profile (Balanced / Power saver / Performance). If a scheduler ever fails,
-# the kernel falls back to its default scheduler (EEVDF) on its own.
-SCX_SCHEDULER=scx_lavd
-SCX_FLAGS='--autopower'

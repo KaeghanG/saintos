@@ -93,20 +93,21 @@ exec 9>"/run/lock/${ID}-iso.lock"
 flock -n 9 || die "Another build is already running (locked)."
 
 # --- TMPFS ---
-TMPFS="${TMPDIR}/${ID}_iso"
+[[ "${TMPDIR}" == /* ]] || die "The tmp dir must be an absolute path (got '${TMPDIR}')."
+TMPFS="${TMPDIR%/}/${ID}_iso"
 
 # --- Cleanup: unmount first, then delete (SAFETY) ---
 cleanup() {
     echo "Cleaning up..."
     # Lazily unmount anything under TMPFS, deepest first
-    if findmnt -rn -o TARGET | grep "^${TMPFS}/" | sort -r | grep -q .; then
-        findmnt -rn -o TARGET | grep "^${TMPFS}/" | sort -r | while read -r target; do
-            echo "  umount -Rl '${target}'"
-            umount -Rl "${target}" 2>/dev/null || true
-        done
-    fi
+    local target
+    while read -r target; do
+        [[ -n "${target}" ]] || continue
+        echo "  umount -Rl '${target}'"
+        umount -Rl "${target}" 2>/dev/null || true
+    done < <(findmnt -rn -o TARGET | grep -F "${TMPFS}/" | sort -r)
     # Double-check: die if anything is still mounted under TMPFS
-    if findmnt -rn -o TARGET | grep -q "^${TMPFS}/"; then
+    if grep -qF "${TMPFS}/" <<< "$(findmnt -rn -o TARGET)"; then
         die "Something is still mounted under ${TMPFS}. Aborting to protect data."
     fi
     # Now safe to remove
@@ -138,7 +139,7 @@ echo -e "\nChecking for necessary prerequisites..."
 BINARY_NOT_FOUND=0
 for b in "${BINARIES[@]}"; do
     command -v "${b}" >/dev/null 2>&1 || {
-        echo "- ${RED}${b} not found${RESET} in \$PATH."
+        echo -e "- ${RED}${b} not found${RESET} in \$PATH."
         BINARY_NOT_FOUND=1
     }
 done
@@ -153,6 +154,9 @@ read_pkglist() {
 # --- build() ---
 build() {
     set -e
+
+    # Start clean: a crashed earlier run may have left a half-built root behind.
+    cleanup
 
     # Directories
     export BOOT="${TMPFS}/boot"
@@ -193,15 +197,22 @@ build() {
     time "${CHROOT[@]}" -D "${AFSDIR}" systemctl preset-all --force --system
     time "${CHROOT[@]}" -D "${AFSDIR}" systemctl preset-all --force --global
 
-    # Flatpak appstream refresh (keep but allow failure)
+    # Flatpak appstream refresh (keep but allow failure). flatpak needs a real /var/tmp
+    # (O_TMPFILE), which systemd-tmpfiles would normally create at boot.
     echo ">>> Refresh flatpak appstream ..."
+    install -d -m 1777 "${AFSDIR}/var/tmp"
     time "${CHROOT[@]}" -D "${AFSDIR}" flatpak update --system --appstream --no-deps --no-related -v || \
         echo "flatpak refresh failed, continuing"
 
     # --- Extract boot assets ---
+    # The live image boots exactly one kernel. A second one usually means a package pulled in
+    # another kernel flavour (e.g. NVIDIA modules built for linux-stable), so stop and say so.
     echo ">>> Extract boot assets..."
+    mapfile -t kernels < <(ls "${AFSDIR}/usr/lib/modules")
+    [[ "${#kernels[@]}" -eq 1 ]] || die_and_cleanup "Expected exactly one kernel in the image, found: ${kernels[*]:-none}"
+    kernelVersion="${kernels[0]}"
     cp -av "${AFSDIR}/usr/lib/systemd/boot/efi/systemd-bootx64.efi" "${BOOT}/bootx64.efi"
-    cp -av "${AFSDIR}"/usr/lib/modules/*/vmlinux "${BOOT}/kernel"
+    cp -av "${AFSDIR}/usr/lib/modules/${kernelVersion}/vmlinux" "${BOOT}/kernel"
 
     # --- Generate initrd (dracut) ---
     readarray -t initrd < "${WORK}/initrdlist"
@@ -211,7 +222,6 @@ build() {
         time "${MOSS[@]}" pkg add "${initrd[@]}" -y || die_and_cleanup "Failed to install initrd packages!"
 
         echo ">>> Regenerate dracut initrd..."
-        kernelVersion=$(ls "${AFSDIR}/usr/lib/modules")
         vfio_modules="vfio_pci vfio_iommu_type1"
         omit_modules="amdgpu hyperv_drm i915 nouveau qxl radeon vboxvideo virtio-gpu vmwgfx xe"
 

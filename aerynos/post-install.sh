@@ -50,6 +50,8 @@ for dm in gdm.service sddm.service lightdm.service; do
     systemctl disable "$dm" 2>/dev/null || true
 done
 systemctl set-default graphical.target
+# nvidia-persistenced keeps the dGPU awake, which defeats laptop power-down (NVIDIA advises against it here).
+systemctl disable nvidia-persistenced.service 2>/dev/null || true
 # Polkit password prompts inside the Niri session (user unit, started with graphical-session.target).
 systemctl --global enable hyprpolkitagent.service 2>/dev/null || echo "WARNING: could not enable hyprpolkitagent"
 
