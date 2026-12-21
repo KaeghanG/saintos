@@ -1,113 +1,115 @@
-# Dust Devil OS
+# SaintOS
 
-A tinkerer's playground built on **openSUSE Tumbleweed**, with the **Niri** scrolling tiling compositor, set up out of the box for **gaming** and **development**.
+A tinkerer's playground built on **[aerynOS](https://aerynos.com)**, with the **Niri** scrolling tiling compositor, tuned out of the box for **gaming** and **development**.
 
-> **Status: v0.2, early work in progress.** It builds a live ISO you can boot and try. There is no installer yet.
+> **Status: v0.1.0 prototype.** It builds a live ISO that boots straight into Niri. There is no installer yet, and
+> aerynOS itself is still alpha. Tested so far only in VirtualBox: not yet on real hardware, NVIDIA GPUs, or with
+> Steam games.
 
-![Dust Devil OS live session: Niri with Waybar, the dusk wallpaper and the key overlay](docs/screenshot.png)
+![SaintOS live session: Niri with Waybar, the dusk wallpaper and the key overlay](docs/screenshot-saintos.png)
 
-## Why openSUSE instead of Arch (or Omarchy)?
+## Why aerynOS?
 
-[Omarchy](https://omarchy.org) is an excellent, opinionated Arch + Hyprland setup. Dust Devil OS makes different bets:
-
-| | Omarchy (Arch) | Dust Devil OS (openSUSE Tumbleweed) |
-|---|---|---|
-| **How updates arrive** | Arch packages land one by one as soon as they're built | Tumbleweed ships whole snapshots, and only after [openQA](https://openqa.opensuse.org) automated testing passes |
-| **Tiling** | Hyprland: dynamic tiling, new windows squeeze the others | Niri: scrollable tiling. Windows sit on an endless horizontal strip, so opening one never squishes the rest |
-| **Secure Boot** | Supported since 4.6, but you clear the firmware keys and enroll your own | openSUSE's shim is signed by Microsoft, so it boots with the factory keys |
-| **NVIDIA** | Prebuilt modules since 4.6 | openSUSE's open NVIDIA kernel module is in the main repo, already signed for Secure Boot |
-| **Snapshots and rollback** | btrfs + snapper | snapper is SUSE's own tool: zypper snapshots before and after every change, bootable from the boot menu (comes with the installer, see the roadmap) |
-| **Building a distro on top** | AUR plus your own package mirror | [Open Build Service](https://build.opensuse.org) builds and hosts your packages, repos and ISOs for free, with [KIWI](https://osinside.github.io/kiwi/) as the image builder |
-
-**Where Omarchy and Arch are ahead:** the AUR has far more software than openSUSE's repos, the community is bigger, and Omarchy has years of polish. Dust Devil OS fills gaps with Flathub, `opi` (installs from Open Build Service and Packman) and `distrobox` (run another distro's packages, the AUR included, in a container). Some media codecs need Packman (`opi codecs`).
-
-Omarchy details are as of Omarchy 4.6 ([Linuxiac](https://linuxiac.com/arch-based-omarchy-4-6-adds-secure-boot-fortnite-and-local-ai-support/), [Phoronix](https://phoronix.com/news/Omarchy-4.6-rc2)).
+- **Atomic updates.** aerynOS's package manager, `moss`, builds each change as a new system state, which can be rolled back as a whole.
+- **Modern, fast base.** It's a rolling release built with LLVM, with current kernels, Mesa and NVIDIA drivers.
+- **Gaming pieces already packaged.** Steam, gamescope, GameMode, MangoHud, the `sched_ext` CPU schedulers with `scx_loader`, LACT, and NVIDIA's open kernel modules.
 
 ## What's in it
 
-- **Desktop:** Niri with Dust Devil defaults (desert-dusk accent, rounded corners, shadows, Omarchy-style keys), Waybar, fuzzel launcher, mako notifications, swaylock, Alacritty, greetd + tuigreet login
-- **Gaming:** Steam, GameMode, MangoHud, gamescope, Vulkan for AMD and Intel (64- and 32-bit)
-- **Dev and tinkering:** git, Neovim, Podman, distrobox, Flatpak with Flathub, opi, starship prompt, fish, btop, fastfetch
-- **Apps:** Firefox, Thunar, mpv, imv
-- Plain Tumbleweed repos, so updates come straight from openSUSE (`sudo zypper dup`)
+- **Desktop:** Niri with SaintOS defaults (desert-dusk accent, rounded corners, Omarchy-style keys), Waybar, fuzzel launcher, mako notifications, Alacritty, yazi file manager, greetd autologin
+- **Gaming:** Steam, gamescope, GameMode, MangoHud, protontricks, LACT for GPU tuning, Vulkan tools
+- **GPUs:** Mesa for AMD and Intel; NVIDIA's driver with the open kernel modules, 32-bit libraries and VA-API
+- **Apps and tools:** Firefox, Flatpak with Flathub, GParted, starship prompt, fastfetch
+- **Kernel:** aerynOS `linux-stable` (one kernel; the NVIDIA modules are built for it)
 
-## Performance pack (v0.2)
+## Performance defaults
 
-Tuning that gaming distros like SteamOS, CachyOS and Pop!_OS use, on top of Tumbleweed's kernel (already fully preemptible at 1000 Hz):
+Chosen from a research pass over what measurably helps games (see [`aerynos/README.md`](aerynos/README.md) for the design notes):
 
 | What | Why |
 |---|---|
-| **sched_ext + `scx_lavd`** CPU scheduler at boot | Latency-aware scheduler built for gaming on the Steam Deck. Follows the power profile. If it ever fails, the kernel falls back to its default scheduler on its own |
-| **Gaming mode on game launch** | GameMode switches to the performance power profile and `scx_lavd --performance` while a game runs, and puts everything back after |
-| **NTSYNC** loaded at boot | Windows-style sync in the kernel, so Wine and Proton games stutter less |
-| **zram** swap (half of RAM, zstd) | Compressed swap in RAM instead of a slow swap file. Tuned with swappiness 180 and page-cluster 0 |
+| **Kernel scheduler (EEVDF) at boot**, `scx_flash` in Gaming mode | aerynOS starts `scx_lavd` at boot, but on Intel hybrid laptops lavd was caught putting game threads on the slow E-cores. `scx_flash` in performance mode measured best for CPU-bound games |
+| **Gaming mode on game launch** | GameMode switches to the performance power profile and `scx_flash` while a game runs, and puts everything back after. No core pinning or parking: pinning games to P-cores lowered 1% lows in tests |
+| **NTSYNC** loaded at boot, open to the logged-in user | Windows-style sync in the kernel for Wine and Proton |
+| **zram** swap (half of RAM, up to 16 GB, zstd) + **systemd-oomd** | Compressed swap in RAM with swappiness 180 and page-cluster 0; oomd stops a runaway app before the desktop freezes |
 | **MGLRU** and THP `defer+madvise` | Smarter memory reclaim and no huge-page stalls when RAM fills up |
 | `vm.max_map_count` 2147483642, split-lock slowdown off | Same as SteamOS: fixes crashes and slowdowns in some games |
-| **BBR** + fq | Better download speed and lower latency on busy connections |
-| **BFQ** for hard drives and USB sticks | Desktop stays responsive during big copies (NVMe and SSDs keep the faster defaults) |
-| MangoHud in Dust Devil colors, GOverlay, LACT, 32-bit GameMode and MangoHud | FPS and frame-time overlay, a GUI to tune it, and GPU tuning for AMD and NVIDIA |
+| **BBR**, MTU probing, short FIN timeout | Better throughput and recovery on lossy connections (fq_codel stays the queue) |
+| 10 GB shader caches (Mesa and NVIDIA) | Fewer shader recompiles and less stutter in big games |
+| **NVIDIA:** `nvidia-powerd` when the driver loads, runtime power management, nouveau off | Dynamic Boost on laptops, and the GPU can sleep when idle |
+| BFQ for spinning hard drives, Wi-Fi power saving off | Desktop stays responsive during big copies; steadier Wi-Fi latency |
 
-### `ddctl`, the Dust Devil control tool
+### `saintctl`, the SaintOS control tool
 
 Click the mode in the top-right of the bar, or press `Super+P`, for a menu. From a terminal:
 
 ```bash
-ddctl status                 # mode, power profile, scheduler, zram, NTSYNC, GameMode
-ddctl mode gaming            # or balanced, battery
-ddctl sched list             # lavd, bpfland, flash, cosmos, rusty, p2dq
-ddctl sched bpfland --save   # switch scheduler and keep it after reboot
-ddctl sched off              # back to the kernel's own scheduler (EEVDF)
-ddctl doctor                 # check every tweak above and say how to fix what's off
+saintctl status                 # mode, power profile, scheduler, zram, NTSYNC, GameMode
+saintctl mode gaming            # or balanced, battery
+saintctl sched list             # lavd, bpfland, flash, cosmos, rusty, p2dq
+saintctl sched bpfland --save   # switch scheduler and keep it after reboot
+saintctl sched off              # back to the kernel's own scheduler (EEVDF)
+saintctl doctor                 # check the tweaks above and say how to fix what's off
 ```
 
-Steam launch options: `dd-game %command%` adds GameMode (and so Gaming mode) plus the MangoHud overlay. `Right Shift+F12` hides the overlay, `Left Shift+F1` cycles the FPS limit.
+| Mode | Power profile | CPU scheduler |
+|---|---|---|
+| Gaming | performance | `scx_flash`, performance |
+| Balanced | balanced | kernel EEVDF |
+| Battery | power-saver | `scx_lavd`, powersave |
+
+Steam launch options: `saint-game %command%` adds GameMode (and so Gaming mode) plus the MangoHud overlay; `SAINT_NO_HUD=1 saint-game %command%` skips the overlay. `Right Shift+F12` hides the overlay, `Left Shift+F1` cycles the FPS limit.
 
 ## Keys
 
 | Keys | Action |
 |---|---|
-| `Super+Return` | Terminal (Alacritty) |
-| `Super+Space` | App launcher (fuzzel) |
-| `Super+B` / `Super+E` / `Super+G` | Firefox / Thunar / Steam |
-| `Super+P` | Dust Devil menu: modes and CPU schedulers |
+| `Super+Return` or `Super+T` | Terminal (Alacritty) |
+| `Super+Space` or `Super+D` | App launcher (fuzzel) |
+| `Super+B` / `Super+E` / `Super+G` | Firefox / files (yazi) / Steam |
+| `Super+P` | SaintOS menu: modes and CPU schedulers |
 | `Super+O` | Overview of all workspaces |
 | `Super+Shift+/` | Show all keys |
 | `Super+Shift+E` | Log out |
 
-All of Niri's default keys work too (`Super+T`, `Super+D`, and so on). The config lives in `~/.config/niri/config.kdl` and Niri reloads it when you save.
+All of Niri's default keys work too. The config lives in `~/.config/niri/config.kdl` and Niri reloads it when you save.
 
 ## Build the ISO
 
-On openSUSE Tumbleweed (a VM, bare metal, or a privileged Tumbleweed container):
+On a Linux host with `moss` (built from [os-tools](https://github.com/AerynOS/os-tools)), `systemd-nspawn`, `xorriso`, `squashfs` and `dosfstools`:
 
 ```bash
-sudo zypper in python3-kiwi kiwi-systemdeps
-./build.sh                  # ISO lands in /var/tmp/dustdevil-build
+cd aerynos
+sudo env PATH="$PATH" STONE_CACHE=/var/cache/stones ./build-iso.sh -y -c zstd3 -r unstable
 ```
 
-The image is described in [`kiwi/config.kiwi`](kiwi/config.kiwi) (packages and repos). [`kiwi/config.sh`](kiwi/config.sh) runs inside the image (users, services, branding), and [`kiwi/root/`](kiwi/root) is copied over the image (configs, wallpaper).
+The ISO (about 3.6 GB, UEFI only), its package list and sha256 land in `aerynos/out/`. [`aerynos/pkglist`](aerynos/pkglist) lists the packages, [`aerynos/post-install.sh`](aerynos/post-install.sh) runs inside the image (branding, live user, services), and [`aerynos/rootfs/`](aerynos/rootfs) is copied over the image (configs, `saintctl`).
 
 ## Try it
 
-Boot the ISO (about 2 GB, UEFI only) in a VM or write it to a USB stick. The live session logs in as `live` (no password) straight into Niri.
-
-Tested so far: VirtualBox 7.2 with EFI, VMSVGA graphics and 3D acceleration on. Not yet tested on real hardware.
+Boot the ISO in a VM or write it to a USB stick. The live session logs in as `live` (no password) straight into Niri.
 
 Known issues:
 
-- The live user has no password, so don't lock the screen in the live session (`Super+Alt+L`), because there is nothing to unlock it with.
-- In VirtualBox with 3D acceleration, Alacritty can open as a blank window (it still takes input). Starting it with software rendering works: `LIBGL_ALWAYS_SOFTWARE=1 alacritty`.
+- The live user has no password, so don't lock the screen (`Super+Alt+L`): there is nothing to unlock it with.
+- In VirtualBox with 3D acceleration, Alacritty opens as a blank window. Use `Ctrl+Alt+F2` for a text console in the VM.
+- `saintctl` and `saint-game` disappear after installing packages with `moss` on the running live system. They need to become a package in a SaintOS repository.
+- aerynOS's `systemd-loop@…sr0.service` fails on the live CD (harmless).
 
 ## Roadmap
 
-- [ ] Installer (KIWI OEM install image) with btrfs + snapper rollback
-- [ ] NVIDIA setup: openSUSE's signed open driver plus NVIDIA's userspace repo
-- [ ] `dustdevil-release` and branding packages, built on Open Build Service
-- [ ] Hosted repo and automatic ISO builds on Open Build Service
-- [ ] A Dust Devil tweak tool for tinkerers (performance profiles, themes, gaming toggles)
+- [ ] Installer
+- [ ] SaintOS package repository (`saintctl`, branding, configs as `moss` packages)
+- [ ] Test on real hardware: Intel + NVIDIA laptop, AMD and Intel Arc desktops
+- [ ] Niri variable refresh rate for games, and a gamescope session
+- [ ] SaintOS wallpaper and branding
+
+## Earlier: Dust Devil OS (openSUSE Tumbleweed)
+
+SaintOS started as **Dust Devil OS**, the same desktop on openSUSE Tumbleweed built with KIWI. That build is kept in [`kiwi/`](kiwi) and [`build.sh`](build.sh), and on the [`tumbleweed`](https://github.com/KaeghanG/saintos/tree/tumbleweed) branch (v0.2). It is no longer developed.
 
 ## Credits
 
-Built on [openSUSE Tumbleweed](https://get.opensuse.org/tumbleweed/) with [KIWI](https://github.com/OSInside/kiwi). The default Niri config is adapted from [niri](https://github.com/niri-wm/niri)'s own default config (GPL-3.0-or-later). The wallpaper is generated by [`assets/make-wallpaper.py`](assets/make-wallpaper.py).
+Built on [aerynOS](https://aerynos.com). `aerynos/build-iso.sh` is derived from aerynOS [img-tests](https://github.com/AerynOS/img-tests) (MPL-2.0). The default Niri config is adapted from [niri](https://github.com/niri-wm/niri)'s own default config (GPL-3.0-or-later). The wallpaper is generated by [`assets/make-wallpaper.py`](assets/make-wallpaper.py).
 
-Dust Devil OS is not affiliated with or endorsed by SUSE or the openSUSE Project.
+SaintOS is not affiliated with or endorsed by the aerynOS project.
