@@ -1,0 +1,3 @@
+# NTSYNC (Windows sync primitives in the kernel) for Wine 11 / Proton 11: let the logged-in user open it.
+# Proton uses it automatically; set PROTON_NO_NTSYNC=1 for a game that misbehaves.
+KERNEL=="ntsync", MODE="0660", TAG+="uaccess"

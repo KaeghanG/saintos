@@ -42,7 +42,8 @@ getent passwd greeter >/dev/null ||
 enable_unit() {
     if systemctl enable "$1" 2>/dev/null; then echo "enabled $1"; else echo "WARNING: could not enable $1"; fi
 }
-for unit in greetd.service NetworkManager.service bluetooth.service power-profiles-daemon.service lactd.service; do
+for unit in greetd.service NetworkManager.service bluetooth.service power-profiles-daemon.service lactd.service \
+            switcheroo-control.service systemd-oomd.service; do
     enable_unit "$unit"
 done
 # Another display manager, or aerynOS's kmscon console on tty1, would fight greetd for the screen.

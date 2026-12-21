@@ -304,9 +304,11 @@ EOF
     echo ">>> Build squashfs image..."
     mkdir -pv "${TMPFS}/root/LiveOS/"
     du -csx -BM "${TMPFS}"
+    # The table entry is a compressor name plus its options ("zstd -Xcompression-level 3"): split it.
+    read -ra comp_args <<< "${COMPRESSION_ARGS[$COMPRESSOR]}"
     time mksquashfs "${AFSDIR}"/* "${AFSDIR}/.moss" "${TMPFS}/root/LiveOS/squashfs.img" \
         -root-becomes LiveOS -keep-as-directory -b 1M -progress \
-        -comp "${COMPRESSION_ARGS[$COMPRESSOR]}"
+        -comp "${comp_args[@]}"
 
     # --- EFI image ---
     echo ">>> Create and mount the EFI image..."

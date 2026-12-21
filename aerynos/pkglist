@@ -84,7 +84,9 @@ scx-scheds
 scx-tools
 lact
 power-profiles-daemon
+switcheroo-control
 zram-generator
+systemd-oomd
 vulkan-tools
 mesa-demos
 
