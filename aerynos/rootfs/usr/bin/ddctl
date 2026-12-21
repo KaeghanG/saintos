@@ -156,7 +156,8 @@ cmd_status() {
     # zram swap
     local zram_found=0
     if [ -f /proc/swaps ]; then
-        while IFS=' ' read -r dev _ size used _; do
+        # /proc/swaps separates its columns with tabs, so keep the default IFS (space and tab).
+        while read -r dev _ size used _; do
             case "$dev" in
                 /dev/zram*)
                     zram_found=1
