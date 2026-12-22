@@ -1,0 +1,16 @@
+[Unit]
+Description=SaintOS: check for updates (for the Waybar indicator)
+Documentation=man:saintctl(1)
+Wants=network-online.target
+After=network-online.target
+# The live session can't be updated.
+ConditionPathExists=!/etc/saintos/live-session
+# Don't compete with a game: saintctl's focus mode creates this while one runs.
+ConditionPathExists=!/run/saintos/focus
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/saintos/update-check
+Nice=19
+IOSchedulingClass=idle
+CPUSchedulingPolicy=idle

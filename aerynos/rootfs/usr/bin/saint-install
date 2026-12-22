@@ -1,0 +1,338 @@
+#!/bin/bash
+# saint-install: put SaintOS on a disk, from the live session.   sudo saint-install
+#
+# It copies the live image itself (no download needed), so the installed system is exactly what you tried.
+# Layout, the same as aerynOS's own installer: an EFI system partition (/efi), an XBOOTLDR boot partition for
+# kernels (/boot, 3.75 GiB) and the root filesystem. Two ways:
+#   Erase a disk              new partition table on the whole disk
+#   Use free space            keep Windows or another OS: reuse that disk's EFI partition (even Windows' small
+#                             one, since kernels go on the new boot partition) and fill free space you made
+#                             beforehand (shrink Windows in Disk Management first)
+# systemd-boot finds Windows by itself and shows it in the boot menu (hold Space while booting).
+set -uo pipefail
+PATH=/usr/sbin:/usr/bin
+umask 022
+
+TITLE="SaintOS installer"
+# Dialogs in the SaintOS palette (newt names: brown is the terminal's gold, yellow its bright gold).
+export NEWT_COLORS='root=lightgray,black;border=brown,black;window=lightgray,black;shadow=black,black;title=yellow,black;button=black,brown;actbutton=black,yellow;compactbutton=lightgray,black;checkbox=lightgray,black;actcheckbox=black,brown;entry=white,black;disentry=gray,black;label=lightgray,black;listbox=lightgray,black;actlistbox=black,brown;sellistbox=yellow,black;actsellistbox=black,brown;textbox=lightgray,black;acttextbox=black,brown;emptyscale=,gray;fullscale=,brown;helpline=lightgray,black;roottext=brown,black'
+TARGET=/run/saintos-install/target
+LOG=/var/log/saint-install.log
+SOURCE=""
+GUID_ESP=C12A7328-F81F-11D2-BA4B-00A0C93EC93B
+GUID_XBOOTLDR=BC13C2FF-59E6-4262-A352-B275FD6F7172
+GUID_ROOT=4F68BCE3-E8CD-4DB1-96E7-FBCAF984B709   # discoverable "Linux root (x86-64)"
+ESP_MIB=256 XBOOT_MIB=3840 MIN_ROOT_GIB=30
+
+IN_GAUGE=0
+die() {
+    echo "ERROR: $*" >> "$LOG"
+    cleanup
+    # During the progress gauge the screen belongs to it: the message is shown after the gauge ends.
+    [ "$IN_GAUGE" = 1 ] || whiptail --title "$TITLE" --msgbox "Install stopped:\n\n$*\n\nDetails: $LOG" 14 72
+    exit 1
+}
+log() { echo "[$(date +%T)] $*" >> "$LOG"; }
+run() { log "+ $*"; "$@" >> "$LOG" 2>&1; }
+
+MOUNTED=()
+cleanup() {
+    local i
+    for (( i=${#MOUNTED[@]}-1; i>=0; i-- )); do umount -R "${MOUNTED[$i]}" >> "$LOG" 2>&1 || umount -l "${MOUNTED[$i]}" >> "$LOG" 2>&1; done
+    MOUNTED=()
+}
+trap 'cleanup' EXIT
+trap 'die "Interrupted."' INT TERM
+
+mnt() { run mount "$@" || die "mount $* failed"; MOUNTED+=("${@: -1}"); }
+
+# ── checks ──────────────────────────────────────────────────────────────────────
+[ "$(id -u)" = 0 ] || { echo "Run it with sudo: sudo saint-install" >&2; exit 1; }
+command -v whiptail >/dev/null || { echo "whiptail (newt) is missing" >&2; exit 1; }
+: > "$LOG"
+[ -e /etc/saintos/live-session ] || die "This isn't the SaintOS live session."
+[ -d /sys/firmware/efi ] || die "This PC started in legacy BIOS mode. SaintOS needs UEFI: switch the firmware to UEFI (turn off CSM/Legacy) and boot the USB again."
+for d in /run/rootfsbase /run/initramfs/squashfs; do
+    if [ -d "$d/usr/bin" ] && [ -d "$d/.moss" ]; then SOURCE="$d"; break; fi
+done
+[ -n "$SOURCE" ] || die "Can't find the live image to copy (looked in /run/rootfsbase)."
+log "source: $SOURCE"
+
+# The disk the live system runs from (never offer it).
+live_disk=""
+live_src="$(findmnt -no SOURCE /run/initramfs/live 2>/dev/null | head -n1)"
+[ -n "$live_src" ] && live_disk="$(lsblk -no PKNAME "$live_src" 2>/dev/null | head -n1)"
+
+whiptail --title "$TITLE" --yesno "This installs SaintOS on this computer's disk.\n\nYou can erase a whole disk, or use free space next to Windows or another system.\n\nBack up anything important first.\n\nContinue?" 16 70 || exit 0
+
+# ── disk ────────────────────────────────────────────────────────────────────────
+items=()
+while read -r name size model; do
+    [ "$name" = "$live_disk" ] && continue
+    items+=("/dev/$name" "$size ${model:-disk}")
+done < <(lsblk -dn -o NAME,SIZE,MODEL -e 1,7,11,252 2>/dev/null | awk '$1 !~ /^(zram|loop|sr)/')
+[ ${#items[@]} -gt 0 ] || die "No disk to install on (the USB stick you started from isn't offered)."
+DISK="$(whiptail --title "$TITLE" --menu "Which disk?" 18 72 8 "${items[@]}" 3>&1 1>&2 2>&3)" || exit 0
+disk_gib=$(( $(blockdev --getsize64 "$DISK") / 1024 / 1024 / 1024 ))
+
+part_of() { # partition device for number N on DISK
+    case "$DISK" in *[0-9]) echo "${DISK}p$1" ;; *) echo "${DISK}$1" ;; esac
+}
+
+existing_esp=""
+while read -r dev ptype; do
+    [ "${ptype,,}" = "${GUID_ESP,,}" ] && { existing_esp="$dev"; break; }
+done < <(lsblk -lnpo NAME,PARTTYPE "$DISK" 2>/dev/null | awk 'NF == 2')
+
+modes=("erase" "Erase the whole disk ($disk_gib GiB): everything on it is deleted")
+[ -n "$existing_esp" ] && modes+=("free" "Use free space and keep what's there (Windows, another Linux)")
+MODE="$(whiptail --title "$TITLE" --notags --menu "How should SaintOS use $DISK?" 15 78 2 "${modes[@]}" 3>&1 1>&2 2>&3)" || exit 0
+
+FREE_START="" FREE_SECTORS=""
+if [ "$MODE" = erase ]; then
+    [ "$disk_gib" -ge $(( MIN_ROOT_GIB + 5 )) ] || die "$DISK is too small: SaintOS needs at least $(( MIN_ROOT_GIB + 5 )) GiB."
+else
+    # Biggest free region: sfdisk -F prints "start end sectors size".
+    read -r FREE_START _ FREE_SECTORS _ < <(sfdisk -F "$DISK" 2>/dev/null | awk '$1 ~ /^[0-9]+$/ { print $1, $2, $3, $4 }' | sort -k3 -n | tail -n1)
+    [ -n "$FREE_SECTORS" ] || die "There's no free space on $DISK. Shrink a partition first (in Windows: Disk Management > Shrink Volume)."
+    free_gib=$(( FREE_SECTORS * 512 / 1024 / 1024 / 1024 ))
+    need=$(( MIN_ROOT_GIB + XBOOT_MIB / 1024 + 1 ))
+    [ "$free_gib" -ge "$need" ] || die "The biggest free space on $DISK is $free_gib GiB; SaintOS needs $need GiB."
+    esp_mib=$(( $(blockdev --getsize64 "$existing_esp") / 1024 / 1024 ))
+    log "free region start=$FREE_START sectors=$FREE_SECTORS ($free_gib GiB), ESP $existing_esp ${esp_mib} MiB"
+fi
+
+FS="$(whiptail --title "$TITLE" --notags --menu "Filesystem for SaintOS:" 14 74 3 \
+    xfs "XFS: fast and solid (aerynOS's default)" \
+    ext4 "ext4: the classic" \
+    btrfs "Btrfs: snapshots and compression, for tinkerers" 3>&1 1>&2 2>&3)" || exit 0
+
+# ── you ─────────────────────────────────────────────────────────────────────────
+FULLNAME="$(whiptail --title "$TITLE" --inputbox "Your name:" 9 60 "" 3>&1 1>&2 2>&3)" || exit 0
+FULLNAME="${FULLNAME//[:,]/ }"
+while :; do
+    default_user="$(printf '%s' "${FULLNAME%% *}" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_-')"
+    USERNAME="$(whiptail --title "$TITLE" --inputbox "User name (lowercase letters, digits, - and _):" 9 60 "$default_user" 3>&1 1>&2 2>&3)" || exit 0
+    [[ "$USERNAME" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] && [ "$USERNAME" != root ] && [ "$USERNAME" != live ] && break
+    whiptail --title "$TITLE" --msgbox "That user name won't work. Start with a letter; use lowercase letters, digits, - and _." 9 70
+done
+while :; do
+    PASS1="$(whiptail --title "$TITLE" --passwordbox "Password for $USERNAME (also used for sudo):" 9 60 3>&1 1>&2 2>&3)" || exit 0
+    PASS2="$(whiptail --title "$TITLE" --passwordbox "The same password again:" 9 60 3>&1 1>&2 2>&3)" || exit 0
+    if [ "$PASS1" != "$PASS2" ]; then whiptail --title "$TITLE" --msgbox "The passwords don't match." 8 50
+    elif [ ${#PASS1} -lt 4 ]; then whiptail --title "$TITLE" --msgbox "Use at least 4 characters." 8 50
+    else break; fi
+done
+TZ_GUESS="$(timedatectl show -p Timezone --value 2>/dev/null)"
+HOSTNAME_NEW="$(whiptail --title "$TITLE" --inputbox "Computer name:" 9 60 "saintos" 3>&1 1>&2 2>&3)" || exit 0
+[[ "$HOSTNAME_NEW" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,62}$ ]] || HOSTNAME_NEW=saintos
+while :; do
+    TZ_NEW="$(whiptail --title "$TITLE" --inputbox "Time zone (like America/New_York, Europe/Berlin, Asia/Tokyo):" 9 70 "${TZ_GUESS:-UTC}" 3>&1 1>&2 2>&3)" || exit 0
+    [ -f "$SOURCE/usr/share/zoneinfo/$TZ_NEW" ] && [[ "$TZ_NEW" != */../* ]] && break
+    whiptail --title "$TITLE" --msgbox "Unknown time zone '$TZ_NEW'." 8 60
+done
+LOGIN="$(whiptail --title "$TITLE" --notags --menu "Login:" 13 78 2 \
+    lock "SaintOS lock screen: starts your desktop, locked until you type your password" \
+    text "Text login: type your user name and password first" 3>&1 1>&2 2>&3)" || exit 0
+
+# ── confirm ─────────────────────────────────────────────────────────────────────
+if [ "$MODE" = erase ]; then
+    what="ERASE ALL OF $DISK ($disk_gib GiB) and install SaintOS"
+else
+    what="Install SaintOS in $free_gib GiB of free space on $DISK, keeping everything else (EFI partition $existing_esp is reused, not formatted)"
+fi
+summary="$what\n\nFilesystem: $FS\nUser: $USERNAME ($FULLNAME)\nComputer name: $HOSTNAME_NEW\nTime zone: $TZ_NEW\nLogin: $LOGIN"
+if [ "$MODE" = erase ]; then
+    ans="$(whiptail --title "$TITLE" --inputbox "$summary\n\nType ERASE to confirm:" 18 78 3>&1 1>&2 2>&3)" || exit 0
+    [ "$ans" = ERASE ] || { whiptail --title "$TITLE" --msgbox "Not confirmed. Nothing was changed." 8 50; exit 0; }
+else
+    whiptail --title "$TITLE" --yesno "$summary\n\nInstall now?" 18 78 || exit 0
+fi
+
+# ── partitions ──────────────────────────────────────────────────────────────────
+progress() { echo "XXX"; echo "$1"; echo "$2"; echo "XXX"; }
+{
+IN_GAUGE=1
+progress 5 "Partitioning $DISK ..."
+swapoff -a >> "$LOG" 2>&1 || true
+if [ "$MODE" = erase ]; then
+    run wipefs -a "$DISK" || die "Couldn't wipe $DISK (is something on it in use?)"
+    printf 'label: gpt\nsize=%sMiB, type=%s, name="ESP"\nsize=%sMiB, type=%s, name="XBOOTLDR"\ntype=%s, name="SaintOS"\n' \
+        "$ESP_MIB" "$GUID_ESP" "$XBOOT_MIB" "$GUID_XBOOTLDR" "$GUID_ROOT" | run sfdisk --wipe always "$DISK" || die "Partitioning failed."
+    run partprobe "$DISK"; udevadm settle
+    ESP="$(part_of 1)" XBOOT="$(part_of 2)" ROOT="$(part_of 3)"
+    run mkfs.vfat -F 32 -n ESP "$ESP" || die "Formatting the EFI partition failed."
+else
+    before="$(lsblk -lnpo NAME "$DISK" | sort)"
+    # Align to 1 MiB (2048 sectors).
+    start=$(( (FREE_START + 2047) / 2048 * 2048 ))
+    xb_sectors=$(( XBOOT_MIB * 2048 ))
+    root_start=$(( start + xb_sectors ))
+    root_sectors=$(( (FREE_START + FREE_SECTORS - root_start) / 2048 * 2048 ))
+    printf 'start=%s, size=%s, type=%s, name="XBOOTLDR"\nstart=%s, size=%s, type=%s, name="SaintOS"\n' \
+        "$start" "$xb_sectors" "$GUID_XBOOTLDR" "$root_start" "$root_sectors" "$GUID_ROOT" | run sfdisk --append "$DISK" \
+        || die "Adding partitions failed. Nothing else on the disk was changed."
+    run partprobe "$DISK"; udevadm settle
+    mapfile -t new < <(comm -13 <(printf '%s\n' "$before") <(lsblk -lnpo NAME "$DISK" | sort))
+    [ ${#new[@]} -eq 2 ] || die "Expected 2 new partitions, found: ${new[*]:-none}"
+    for p in "${new[@]}"; do
+        case "$(lsblk -no PARTTYPE "$p" | tr '[:lower:]' '[:upper:]')" in
+            "$GUID_XBOOTLDR") XBOOT="$p" ;;
+            "$GUID_ROOT") ROOT="$p" ;;
+        esac
+    done
+    [ -n "${XBOOT:-}" ] && [ -n "${ROOT:-}" ] || die "Couldn't tell the new partitions apart."
+    ESP="$existing_esp"
+fi
+log "ESP=$ESP XBOOT=$XBOOT ROOT=$ROOT"
+run mkfs.vfat -F 32 -n XBOOTLDR "$XBOOT" || die "Formatting the boot partition failed."
+case "$FS" in
+    xfs) run mkfs.xfs -f -L SaintOS "$ROOT" ;;
+    ext4) run mkfs.ext4 -F -L SaintOS "$ROOT" ;;
+    btrfs) run mkfs.btrfs -f -L SaintOS "$ROOT" ;;
+esac || die "Formatting the SaintOS partition failed."
+# Load the filesystem drivers and let udev catch up, then mount with explicit types (mount's own guess
+# fails while the module isn't loaded yet).
+modprobe -q "$FS" >> "$LOG" 2>&1 || true
+modprobe -q vfat >> "$LOG" 2>&1 || true
+udevadm settle
+
+# ── copy ────────────────────────────────────────────────────────────────────────
+progress 12 "Copying SaintOS (a few minutes) ..."
+mkdir -p "$TARGET"
+if [ "$FS" = btrfs ]; then
+    mnt -t btrfs "$ROOT" "$TARGET"
+    run btrfs subvolume create "$TARGET/@" && run btrfs subvolume create "$TARGET/@home" || die "Creating Btrfs subvolumes failed."
+    # The initrd mounts / before it reads fstab, and moss's boot entries carry no rootflags=subvol=@,
+    # so make @ the subvolume that a plain mount of this filesystem gets.
+    root_subvol_id="$(btrfs subvolume list "$TARGET" | awk '$NF == "@" { print $2 }')"
+    [ -n "$root_subvol_id" ] && run btrfs subvolume set-default "$root_subvol_id" "$TARGET" \
+        || die "Making @ the default Btrfs subvolume failed."
+    umount "$TARGET"; MOUNTED=()
+    mnt -t btrfs -o subvol=@,compress=zstd:1,noatime "$ROOT" "$TARGET"
+    mkdir -p "$TARGET/home"
+    mnt -t btrfs -o subvol=@home,compress=zstd:1,noatime "$ROOT" "$TARGET/home"
+else
+    mnt -t "$FS" -o noatime "$ROOT" "$TARGET"
+fi
+mkdir -p "$TARGET/efi" "$TARGET/boot"
+mnt -t vfat -o umask=0077 "$ESP" "$TARGET/efi"
+mnt -t vfat -o umask=0077 "$XBOOT" "$TARGET/boot"
+
+rsync -aHAX --numeric-ids --info=progress2 --no-inc-recursive \
+    --exclude=/efi/ --exclude=/boot/ --exclude=/home/live/ "$SOURCE"/ "$TARGET"/ 2>> "$LOG" \
+    | awk -v RS='[\r\n]+' '/%/ { for (i = 1; i <= NF; i++) if ($i ~ /%$/) { p = $i + 0; printf "XXX\n%d\nCopying SaintOS: %d%%\nXXX\n", 12 + p * 0.6, p; fflush() } }'
+[ "${PIPESTATUS[0]}" = 0 ] || die "Copying failed (disk full or a read error from the USB stick?)."
+# The image's top folder is 0777 (mksquashfs makes it so with several sources) and rsync copies that
+# onto the target's /: put it back to root-owned 0755.
+chown 0:0 "$TARGET" && chmod 0755 "$TARGET" || die "Setting the permissions of / failed."
+
+# ── configure ───────────────────────────────────────────────────────────────────
+progress 75 "Setting up your system ..."
+for d in dev dev/pts proc sys run; do mkdir -p "$TARGET/$d"; done
+# rslave: without it, unmounting these copies afterwards also unmounts the live system's own /dev/pts
+# and /sys mounts (shared propagation), and sudo and terminals stop working.
+mnt --rbind /dev "$TARGET/dev"
+run mount --make-rslave "$TARGET/dev"
+mnt -t proc proc "$TARGET/proc"
+mnt --rbind /sys "$TARGET/sys"
+run mount --make-rslave "$TARGET/sys"
+mnt -t tmpfs tmpfs "$TARGET/run"
+in_target() { run chroot "$TARGET" "$@"; }
+
+# Live-session leftovers.
+rm -f "$TARGET/etc/saintos/live-session" "$TARGET/etc/sudoers.d/live"
+in_target userdel -f live || true
+rm -rf "$TARGET/home/live"
+
+# Identity.
+rm -f "$TARGET/etc/machine-id"
+in_target systemd-machine-id-setup || die "machine-id setup failed"
+echo "$HOSTNAME_NEW" > "$TARGET/etc/hostname"
+ln -sfn "../usr/share/zoneinfo/$TZ_NEW" "$TARGET/etc/localtime"
+[ -f "$TARGET/etc/locale.conf" ] || echo "LANG=en_US.UTF-8" > "$TARGET/etc/locale.conf"
+
+# You.
+groups="wheel,adm,audio,video,input,render,users"
+chroot "$TARGET" getent group gamemode >/dev/null && groups="$groups,gamemode"
+in_target useradd -m -U -G "$groups" -s /usr/bin/bash -c "$FULLNAME" "$USERNAME" || die "Creating the user failed."
+printf '%s:%s\n' "$USERNAME" "$PASS1" | chroot "$TARGET" chpasswd 2>> "$LOG" || die "Setting the password failed."
+unset PASS1 PASS2
+in_target passwd -l root || true
+printf '%%wheel ALL=(ALL:ALL) ALL\n' > "$TARGET/etc/sudoers.d/10-wheel"
+chmod 0440 "$TARGET/etc/sudoers.d/10-wheel"
+
+# Login.
+if [ "$LOGIN" = lock ]; then
+    cat > "$TARGET/etc/greetd/config.toml" <<EOF
+# SaintOS: start $USERNAME's desktop at boot; it opens locked (saintctl lock --at-login), so the password is still
+# needed. For a text login instead, delete the [initial_session] part.
+[terminal]
+vt = 1
+
+[default_session]
+command = "agreety --cmd niri-session"
+user = "greeter"
+
+[initial_session]
+command = "niri-session"
+user = "$USERNAME"
+EOF
+    mkdir -p "$TARGET/home/$USERNAME/.config/saintos"
+    touch "$TARGET/home/$USERNAME/.config/saintos/lock-at-login"
+    in_target chown -R "$USERNAME:$USERNAME" "/home/$USERNAME/.config"
+else
+    cat > "$TARGET/etc/greetd/config.toml" <<'EOF'
+# SaintOS: text login, then the Niri desktop.
+[terminal]
+vt = 1
+
+[default_session]
+command = "agreety --cmd niri-session"
+user = "greeter"
+EOF
+fi
+
+# Filesystems.
+puuid() { blkid -s PARTUUID -o value "$1"; }
+{
+    echo "# /etc/fstab, written by saint-install"
+    if [ "$FS" = btrfs ]; then
+        echo "PARTUUID=$(puuid "$ROOT") / btrfs subvol=@,compress=zstd:1,noatime 0 0"
+        echo "PARTUUID=$(puuid "$ROOT") /home btrfs subvol=@home,compress=zstd:1,noatime 0 0"
+    else
+        echo "PARTUUID=$(puuid "$ROOT") / $FS defaults,noatime 0 1"
+    fi
+    echo "PARTUUID=$(puuid "$ESP") /efi vfat defaults,umask=0077 0 0"
+    echo "PARTUUID=$(puuid "$XBOOT") /boot vfat defaults,umask=0077 0 0"
+} > "$TARGET/etc/fstab"
+
+# Boot: systemd-boot on the EFI partition, kernels and boot entries on XBOOTLDR (moss's blsforme).
+progress 85 "Installing the boot loader ..."
+ls "$TARGET"/usr/lib/kernel/*/vmlinuz "$TARGET"/usr/lib/kernel/*/*.initrd >/dev/null 2>&1 \
+    || die "This live image has no kernel or initrd for installed systems (/usr/lib/kernel/<version>)."
+# blsforme (moss boot sync) copies systemd-boot, the kernel and the initrd, and writes the boot entry, like
+# aerynOS's own installer. It reads the target's mounts, so it runs from here with -D, not in the chroot.
+run moss -D "$TARGET" -y boot sync || die "Writing the boot loader and entries failed (moss boot sync)."
+ls "$TARGET/boot/loader/entries/"*.conf >/dev/null 2>&1 || ls "$TARGET/efi/loader/entries/"*.conf >/dev/null 2>&1 \
+    || die "No boot entries were written."
+# A firmware boot entry, first in the boot order. Without it, a PC with Windows keeps starting Windows directly.
+run bootctl --esp-path="$TARGET/efi" --boot-path="$TARGET/boot" --make-entry-directory=no --no-pager install \
+    || log "bootctl install failed: the PC may need SaintOS picked in its boot menu"
+grep -q '^timeout' "$TARGET/efi/loader/loader.conf" 2>/dev/null || echo "timeout 3" >> "$TARGET/efi/loader/loader.conf"
+
+progress 97 "Finishing ..."
+sync
+cleanup
+progress 100 "Done."
+sleep 1
+} | whiptail --title "$TITLE" --gauge "Starting ..." 8 72 0
+
+# Errors inside the gauge only reach the log; show them now.
+if grep -q '^ERROR:' "$LOG"; then
+    whiptail --title "$TITLE" --msgbox "Install stopped:\n\n$(grep '^ERROR:' "$LOG" | tail -n1 | cut -c8-)\n\nDetails: $LOG" 14 72
+    exit 1
+fi
+if whiptail --title "$TITLE" --yesno "SaintOS is installed.\n\nRemove the USB stick when the screen goes dark, then it starts from the disk.\n\nRestart now?" 13 66; then
+    systemctl reboot
+fi

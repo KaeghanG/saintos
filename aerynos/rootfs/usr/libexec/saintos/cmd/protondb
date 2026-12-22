@@ -1,0 +1,261 @@
+#!/usr/bin/env python3
+# summary: Look up a game's ProtonDB rating and anti-cheat status
+#
+# SPEC (keep this block; implement below it, Python 3.14 standard library only, no third-party modules):
+#
+# Usage: saintctl protondb <game name or Steam app ID> [--json]
+#   argparse; `--help` works. Exit 0 found, 1 error or no match, 2 usage error. Network timeout 15 s per request,
+#   header User-Agent "saintos-protondb/1". Errors from urllib -> "Network error: <reason>" exit 1, no tracebacks.
+#
+# 1. Find the app ID. If the argument is all digits, it is the app ID (name unknown until step 2 fails or not:
+#    take the name from the Steam search below only when searching by name; for an ID show the AWACY name if any,
+#    else "App <id>"). Otherwise search the Steam store:
+#      GET https://store.steampowered.com/api/storesearch/?term=<urlencoded>&l=english&cc=US
+#      JSON {"total": n, "items": [{"type": "app", "name": "...", "id": 1245620, ...}, ...]}
+#    Use items of type "app". Pick an item whose name equals the argument case-insensitively (ignore ™ ® © and
+#    surrounding spaces); otherwise the first item. No items -> "No Steam game matches '<arg>'" exit 1.
+#    Remember up to 4 other matches (name + id) to print at the end as "Other matches: Name (id), ...".
+# 2. ProtonDB: GET https://www.protondb.com/api/v1/reports/summaries/<appid>.json
+#      JSON {"tier": "gold", "trendingTier": "platinum", "bestReportedTier": "platinum", "confidence": "strong",
+#            "total": 2115, "score": 0.79}
+#    HTTP 404 -> no reports (not an error).
+# 3. Anti-cheat (Are We Anti-Cheat Yet): the list
+#      https://raw.githubusercontent.com/AreWeAntiCheatYet/AreWeAntiCheatYet/HEAD/games.json
+#    is a JSON array of {"name", "slug", "status", "storeIds": {"steam": "976730", ...}, "anticheats": [...],
+#    "notes": [...] (each note may be a string or a list whose first item is the text), "url", ...}.
+#    Cache it at $XDG_CACHE_HOME/saintos/awacy-games.json (default ~/.cache/...), reuse it for 24 hours; if the
+#    download fails and a cache exists, use the stale cache. Find the entry whose storeIds.steam == str(appid).
+#    Not listed -> anti-cheat "none known".
+# 4. Installed? Steam folder = first existing of ~/.local/share/Steam, ~/.steam/steam, ~/.var/app/com.valvesoftware.Steam/data/Steam.
+#    Libraries = "path" values in <steam>/steamapps/libraryfolders.vdf (Valve KeyValues text: lines like
+#    "path"<tabs>"/home/me/Games"; a regex on "path"\s+"([^"]*)" is enough, unescape \\ to \). Installed when any
+#    <library>/steamapps/appmanifest_<appid>.acf exists.
+#
+# Output (plain text; colors only when stdout is a tty: platinum/native bright cyan, gold yellow, silver white,
+# bronze orange-ish (33), borked red; anti-cheat Supported/Running green, Planned yellow, Broken/Denied red):
+#   ELDEN RING (1245620)
+#     ProtonDB:    Gold (trending Platinum, best Platinum) from 2115 reports, confidence strong
+#     Anti-cheat:  Easy Anti-Cheat - Supported        (or "none known", or "<list> - <status>")
+#     Note:        <first AWACY note, max 160 chars>   (only if there is one)
+#     Installed:   yes / no
+#     Links:       https://www.protondb.com/app/<id>   https://areweanticheatyet.com/game/<slug> (if listed)
+#   Advice line, first that applies:
+#     status Denied or Broken -> "Online play is blocked on Linux by the developer or anti-cheat."
+#     tier borked -> "Reported not to run. Try GE-Proton (saintctl proton install ge) or check ProtonDB reports."
+#     tier bronze -> "Runs with problems. Check ProtonDB reports for fixes."
+#     tier gold/platinum/native -> "Should run well. Launch options: saint-game %command%"
+#     no reports -> "No ProtonDB reports yet."
+# --json: print one JSON object {"appid", "name", "protondb": {...} or null, "anticheat": {"status", "anticheats",
+#   "slug"} or null, "installed": bool, "other_matches": [...]} instead.
+
+import argparse
+import json
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+UA = "saintos-protondb/1"
+TIMEOUT = 15
+AWACY_URL = "https://raw.githubusercontent.com/AreWeAntiCheatYet/AreWeAntiCheatYet/HEAD/games.json"
+PROTONDB_URL = "https://www.protondb.com/api/v1/reports/summaries/{appid}.json"
+STEAM_SEARCH = "https://store.steampowered.com/api/storesearch/?term={term}&l=english&cc=US"
+
+TTY = sys.stdout.isatty()
+TIER_COLOR = {"platinum": "96", "native": "96", "gold": "33", "silver": "37", "bronze": "38;5;208", "borked": "31"}
+STATUS_COLOR = {"supported": "32", "running": "32", "planned": "33", "broken": "31", "denied": "31"}
+
+
+class NetError(Exception):
+    pass
+
+
+def paint(text, code):
+    return f"\033[{code}m{text}\033[0m" if TTY and code else text
+
+
+def fetch_json(url):
+    """GET url and parse JSON. Returns None on HTTP 404, raises NetError on anything else that fails."""
+    req = urllib.request.Request(url, headers={"User-Agent": UA})
+    try:
+        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return None
+        raise NetError(f"HTTP {e.code} from {urllib.parse.urlsplit(url).netloc}") from None
+    except urllib.error.URLError as e:
+        raise NetError(str(e.reason)) from None
+    except (TimeoutError, OSError) as e:
+        raise NetError(str(e) or "timed out") from None
+    except ValueError:
+        raise NetError(f"bad answer from {urllib.parse.urlsplit(url).netloc}") from None
+
+
+def normalize(name):
+    return re.sub(r"[\u2122\u00ae\u00a9]", "", name).strip().casefold()
+
+
+def find_app(arg):
+    """Return (appid, name or None, other matches [(name, id)])."""
+    if arg.isdigit():
+        return int(arg), None, []
+    data = fetch_json(STEAM_SEARCH.format(term=urllib.parse.quote(arg))) or {}
+    apps = [i for i in data.get("items") or [] if i.get("type") == "app" and "id" in i]
+    if not apps:
+        return None, None, []
+    want = normalize(arg)
+    pick = next((i for i in apps if normalize(i.get("name", "")) == want), apps[0])
+    others = [(i.get("name", "?"), int(i["id"])) for i in apps if i is not pick][:4]
+    return int(pick["id"]), pick.get("name"), others
+
+
+def awacy_games():
+    base = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    cache = base / "saintos" / "awacy-games.json"
+    try:
+        if time.time() - cache.stat().st_mtime < 86400:
+            return json.loads(cache.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        pass
+    try:
+        games = fetch_json(AWACY_URL)
+        if not isinstance(games, list):
+            raise NetError("unexpected anti-cheat list format")
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        tmp = cache.with_suffix(".tmp")
+        tmp.write_text(json.dumps(games), encoding="utf-8")
+        tmp.replace(cache)
+        return games
+    except NetError:
+        try:
+            return json.loads(cache.read_text(encoding="utf-8"))  # stale is better than nothing
+        except (OSError, ValueError):
+            return None
+
+
+def steam_dir():
+    home = Path.home()
+    for c in (home / ".local/share/Steam", home / ".steam/steam", home / ".var/app/com.valvesoftware.Steam/data/Steam"):
+        if (c / "steamapps").is_dir():
+            return c
+    return None
+
+
+def is_installed(appid):
+    steam = steam_dir()
+    if not steam:
+        return False
+    libraries = {steam}
+    try:
+        text = (steam / "steamapps" / "libraryfolders.vdf").read_text(encoding="utf-8", errors="replace")
+        libraries.update(Path(m.replace("\\\\", "\\")) for m in re.findall(r'"path"\s+"((?:\\.|[^"\\])*)"', text))
+    except OSError:
+        pass
+    return any((lib / "steamapps" / f"appmanifest_{appid}.acf").exists() for lib in libraries)
+
+
+def first_note(entry):
+    for n in entry.get("notes") or []:
+        if isinstance(n, list) and n:
+            n = n[0]
+        if isinstance(n, str) and n.strip():
+            n = " ".join(n.split())
+            return n if len(n) <= 160 else n[:157] + "..."
+    return None
+
+
+def advice(pd, ac):
+    status = (ac or {}).get("status", "").lower()
+    tier = (pd or {}).get("tier", "").lower()
+    if status in ("denied", "broken"):
+        return "Online play is blocked on Linux by the developer or anti-cheat."
+    if not pd:
+        return "No ProtonDB reports yet."
+    if tier == "borked":
+        return "Reported not to run. Try GE-Proton (saintctl proton install ge) or check ProtonDB reports."
+    if tier == "bronze":
+        return "Runs with problems. Check ProtonDB reports for fixes."
+    if tier in ("gold", "platinum", "native"):
+        return "Should run well. Launch options: saint-game %command%"
+    return None
+
+
+def tier_text(tier):
+    return paint(tier.capitalize(), TIER_COLOR.get(tier.lower())) if tier else "?"
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="saintctl protondb", description="Look up a game's ProtonDB rating and anti-cheat status.")
+    ap.add_argument("game", nargs="+", help="game name or Steam app ID")
+    ap.add_argument("--json", action="store_true", help="print one JSON object")
+    args = ap.parse_args()
+    query = " ".join(args.game).strip()
+
+    try:
+        appid, name, others = find_app(query)
+        if appid is None:
+            print(f"No Steam game matches '{query}'", file=sys.stderr)
+            return 1
+        pd = fetch_json(PROTONDB_URL.format(appid=appid))
+    except NetError as e:
+        print(f"Network error: {e}", file=sys.stderr)
+        return 1
+
+    games = awacy_games()
+    ac = next((g for g in games or [] if str((g.get("storeIds") or {}).get("steam", "")) == str(appid)), None)
+    name = name or (ac or {}).get("name") or f"App {appid}"
+    installed = is_installed(appid)
+
+    if args.json:
+        print(json.dumps({
+            "appid": appid,
+            "name": name,
+            "protondb": pd,
+            "anticheat": {"status": ac.get("status"), "anticheats": ac.get("anticheats") or [], "slug": ac.get("slug")} if ac else None,
+            "installed": installed,
+            "other_matches": [{"name": n, "id": i} for n, i in others],
+        }))
+        return 0
+
+    lines = [paint(f"{name} ({appid})", "1")]
+    if pd:
+        lines.append(f"  ProtonDB:    {tier_text(pd.get('tier', ''))} (trending {tier_text(pd.get('trendingTier', ''))}, "
+                     f"best {tier_text(pd.get('bestReportedTier', ''))}) from {pd.get('total', '?')} reports, "
+                     f"confidence {pd.get('confidence', '?')}")
+    else:
+        lines.append("  ProtonDB:    no reports")
+    if ac:
+        status = ac.get("status") or "unknown"
+        acs = ", ".join(ac.get("anticheats") or [])
+        lines.append(f"  Anti-cheat:  {acs + ' - ' if acs else ''}{paint(status, STATUS_COLOR.get(status.lower()))}")
+        note = first_note(ac)
+        if note:
+            lines.append(f"  Note:        {note}")
+    elif games is None:
+        lines.append("  Anti-cheat:  unknown (couldn't download the Are We Anti-Cheat Yet list)")
+    else:
+        lines.append("  Anti-cheat:  none known")
+    lines.append(f"  Installed:   {'yes' if installed else 'no'}")
+    links = [f"https://www.protondb.com/app/{appid}"]
+    if ac and ac.get("slug"):
+        links.append(f"https://areweanticheatyet.com/game/{ac['slug']}")
+    lines.append("  Links:       " + "   ".join(links))
+    tip = advice(pd, ac)
+    if tip:
+        lines.append("  " + paint(tip, "36"))
+    if others:
+        lines.append("Other matches: " + ", ".join(f"{n} ({i})" for n, i in others))
+    print("\n".join(lines))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)

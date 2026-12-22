@@ -1,0 +1,347 @@
+#!/usr/bin/env python3
+# summary: Install, update or remove GE-Proton and Proton-CachyOS for Steam
+#
+# SPEC (keep this block; implement below it, Python 3.14 standard library only, no third-party modules):
+#
+# Usage:
+#   saintctl proton list                         installed tools, and the newest release of each flavor
+#   saintctl proton install ge|cachyos [--version TAG] [--variant x86_64|x86_64_v3] [--force]
+#   saintctl proton update                       install the newest release of every flavor already installed
+#   saintctl proton remove NAME                  NAME = a folder name shown by `list`
+#   saintctl proton clean [--keep N]             keep the N newest of each flavor (default 2), remove the rest
+#   argparse with subcommands; `--help` works everywhere. Exit 0 ok, 1 error, 2 usage error.
+#   Never run as root: if os.geteuid() == 0, print "Run this as your own user, not root" and exit 1.
+#
+# Steam folder: the first that exists of ~/.local/share/Steam, ~/.steam/steam (resolve the symlink),
+#   ~/.var/app/com.valvesoftware.Steam/data/Steam. None found: print "Steam isn't set up yet: start Steam once" and exit 1.
+#   Tools go in <steam>/compatibilitytools.d (create it, mode 0755).
+#   An installed tool is a folder there that contains a file named compatibilitytool.vdf.
+#   Flavor of a folder: name starts with "GE-Proton" -> ge; starts with "proton-cachyos" -> cachyos; else "other".
+#
+# Releases (GitHub API, header User-Agent "saintos-proton/1", header Accept "application/vnd.github+json", timeout 30 s):
+#   ge:      repo GloriousEggroll/proton-ge-custom
+#   cachyos: repo CachyOS/proton-cachyos
+#   Latest: GET https://api.github.com/repos/<repo>/releases/latest ; a given tag: .../releases/tags/<TAG>
+#   HTTP 403/429 from the API -> "GitHub rate limit reached, try again in an hour" exit 1. 404 for a tag -> "No release <TAG>".
+#   Asset choice (match asset "name" exactly; never pick aarch64/arm64 or -llvm builds):
+#     ge:      archive "<tag>-x86_64.tar.gz" + checksum "<tag>-x86_64.sha512sum";
+#              if those are missing, fall back to "<tag>.tar.gz" + "<tag>.sha512sum".
+#     cachyos: archive matching ^proton-cachyos-.+-slr-<variant>\.tar\.xz$ where <variant> is x86_64 (default)
+#              or x86_64_v3, exactly (x86_64 must not match x86_64_v3); checksum = same name with
+#              ".tar.xz" replaced by ".sha512sum". --variant is an error for ge.
+#   Missing archive or checksum asset -> clear error, exit 1. Download URLs: the asset's "browser_download_url".
+#
+# Install steps (never leave half-installed files behind, also on Ctrl+C):
+#   1. Fetch the checksum file; the expected hash is its first whitespace-separated token, lowercased (128 hex chars,
+#      else error "Checksum file looks wrong").
+#   2. Stream the archive into a temporary file inside compatibilitytools.d (tempfile.NamedTemporaryFile, delete
+#      handled by us, name prefix ".saintos-dl-"), 1 MiB chunks, updating hashlib.sha512 as it goes. Show progress on
+#      stderr when it is a tty: "\rDownloading <name>: 42% (251/599 MB)"; otherwise one line at the start and end.
+#   3. Hash mismatch -> delete the temp file, print "Checksum mismatch: download is damaged or tampered with", exit 1.
+#   4. Open with tarfile.open(path, "r:*"). Every member name must start with the same single top-level folder and
+#      must not be absolute or contain ".." parts, else error "Unexpected archive layout". Extract with
+#      extractall(tmpdir, filter="data") into a tempfile.mkdtemp(dir=compatibilitytools.d, prefix=".saintos-x-").
+#   5. If compatibilitytools.d/<top folder> already exists: without --force print "<name> is already installed" and
+#      clean up (exit 0); with --force remove the old folder first. Then os.rename the extracted top folder into place.
+#   6. Check the result contains compatibilitytool.vdf, else remove it and error.
+#   7. Always remove the temp file and temp dir (try/finally). Print:
+#      "Installed <name>. Restart Steam, then pick it in a game's Properties > Compatibility."
+#
+# list: table of installed tools (name, flavor, size in MB from summing file sizes) sorted by flavor then name
+#   (newest last using a natural sort, e.g. GE-Proton11-9 < GE-Proton11-19); then "Newest: GE-Proton <tag>,
+#   Proton-CachyOS <tag>" (if the API fails, print "Newest: unknown (offline?)" and still exit 0).
+# update: for each flavor (ge, cachyos) with at least one installed folder, install the latest release unless a folder
+#   with that release's top-level name already exists (cachyos: reuse the variant of the newest installed folder, from
+#   its name ending "-x86_64_v3" or "-x86_64"). No flavors installed -> "Nothing installed yet. Try: saintctl proton
+#   install ge". Print what was updated or "Everything is up to date".
+# remove NAME: NAME must be a direct child folder of compatibilitytools.d (no "/" or ".." in it) that has a
+#   compatibilitytool.vdf; shutil.rmtree it; print "Removed NAME. Games set to use it fall back to Steam's default."
+# clean --keep N: per flavor ge/cachyos, natural-sort the folders, remove all but the N newest, print each removal;
+#   N must be >= 1.
+# Errors from urllib (URLError, timeouts) -> "Network error: <reason>" exit 1. No tracebacks for expected errors.
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import sys
+import tarfile
+import tempfile
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+UA = "saintos-proton/1"
+REPOS = {"ge": "GloriousEggroll/proton-ge-custom", "cachyos": "CachyOS/proton-cachyos"}
+LABEL = {"ge": "GE-Proton", "cachyos": "Proton-CachyOS"}
+VARIANTS = ("x86_64", "x86_64_v3")
+
+
+class Fail(Exception):
+    """An expected error: print the message, exit 1."""
+
+
+def request(url, accept="application/vnd.github+json", timeout=30):
+    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": accept})
+    try:
+        return urllib.request.urlopen(req, timeout=timeout)
+    except urllib.error.HTTPError as e:
+        if e.code in (403, 429) and "api.github.com" in url:
+            raise Fail("GitHub rate limit reached, try again in an hour") from None
+        raise Fail(f"HTTP {e.code} for {url}") from None
+    except urllib.error.URLError as e:
+        raise Fail(f"Network error: {e.reason}") from None
+    except (TimeoutError, OSError) as e:
+        raise Fail(f"Network error: {e or 'timed out'}") from None
+
+
+def release(flavor, tag=None):
+    url = f"https://api.github.com/repos/{REPOS[flavor]}/releases/" + (f"tags/{tag}" if tag else "latest")
+    try:
+        with request(url) as r:
+            return json.loads(r.read())
+    except Fail as e:
+        if tag and "HTTP 404" in str(e):
+            raise Fail(f"No release {tag}") from None
+        raise
+
+
+def steam_dir():
+    home = Path.home()
+    for c in (home / ".local/share/Steam", home / ".steam/steam", home / ".var/app/com.valvesoftware.Steam/data/Steam"):
+        if c.is_dir():
+            return c.resolve()
+    raise Fail("Steam isn't set up yet: start Steam once")
+
+
+def tools_dir():
+    d = steam_dir() / "compatibilitytools.d"
+    d.mkdir(mode=0o755, parents=True, exist_ok=True)
+    return d
+
+
+def flavor_of(name):
+    if name.startswith("GE-Proton"):
+        return "ge"
+    if name.startswith("proton-cachyos"):
+        return "cachyos"
+    return "other"
+
+
+def natural_key(s):
+    return [int(c) if c.isdigit() else c.lower() for c in re.split(r"(\d+)", s)]
+
+
+def installed():
+    d = tools_dir()
+    return sorted((p.name for p in d.iterdir() if p.is_dir() and (p / "compatibilitytool.vdf").is_file()), key=natural_key)
+
+
+def pick_assets(rel, flavor, variant):
+    tag = rel["tag_name"]
+    assets = {a["name"]: a for a in rel.get("assets", [])}
+    if flavor == "ge":
+        for base in (f"{tag}-x86_64", tag):
+            if f"{base}.tar.gz" in assets and f"{base}.sha512sum" in assets:
+                return assets[f"{base}.tar.gz"], assets[f"{base}.sha512sum"]
+        raise Fail(f"Release {tag} has no x86_64 archive with a checksum")
+    pat = re.compile(rf"^proton-cachyos-.+-slr-{re.escape(variant)}\.tar\.xz$")
+    archive = next((a for n, a in assets.items() if pat.match(n)), None)
+    if not archive:
+        raise Fail(f"Release {tag} has no {variant} archive")
+    checksum = assets.get(archive["name"].removesuffix(".tar.xz") + ".sha512sum")
+    if not checksum:
+        raise Fail(f"Release {tag} has no checksum for {archive['name']}")
+    return archive, checksum
+
+
+def download(asset, dest_dir):
+    """Stream an asset into a temp file in dest_dir. Returns (path, sha512 hex)."""
+    name = asset["name"]
+    tty = sys.stderr.isatty()
+    digest = hashlib.sha512()
+    fd, tmp = tempfile.mkstemp(prefix=".saintos-dl-", dir=dest_dir)
+    try:
+        with os.fdopen(fd, "wb") as out, request(asset["browser_download_url"], accept="application/octet-stream", timeout=60) as src:
+            total = int(src.headers.get("Content-Length") or asset.get("size") or 0)
+            done = 0
+            if not tty:
+                print(f"Downloading {name} ({total >> 20} MB)...", file=sys.stderr)
+            while chunk := src.read(1 << 20):
+                out.write(chunk)
+                digest.update(chunk)
+                done += len(chunk)
+                if tty and total:
+                    print(f"\rDownloading {name}: {done * 100 // total}% ({done >> 20}/{total >> 20} MB)", end="", file=sys.stderr, flush=True)
+        print("\n" if tty else "Download finished.", end="" if tty else "\n", file=sys.stderr)
+        return tmp, digest.hexdigest()
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def install(flavor, tag=None, variant="x86_64", force=False):
+    rel = release(flavor, tag)
+    archive, checksum = pick_assets(rel, flavor, variant)
+    d = tools_dir()
+    # The archive's folder is named like the archive; skip the download when it is already there.
+    guess = re.sub(r"\.tar\.(gz|xz|zst)$", "", archive["name"])
+    if not force and (d / guess / "compatibilitytool.vdf").is_file():
+        print(f"{guess} is already installed")
+        return guess
+    with request(checksum["browser_download_url"], accept="application/octet-stream") as r:
+        fields = r.read().decode("utf-8", "replace").split()
+    expected = fields[0].lower() if fields else ""
+    if not re.fullmatch(r"[0-9a-f]{128}", expected):
+        raise Fail("Checksum file looks wrong")
+
+    tmp_file, actual = download(archive, d)
+    tmp_dir = None
+    try:
+        if actual != expected:
+            raise Fail("Checksum mismatch: download is damaged or tampered with")
+        with tarfile.open(tmp_file, "r:*") as tf:
+            names = tf.getnames()
+            tops = {n.split("/", 1)[0] for n in names}
+            if (len(tops) != 1 or any(n.startswith("/") or ".." in n.split("/") for n in names)
+                    or "" in tops or "." in tops):
+                raise Fail("Unexpected archive layout")
+            top = tops.pop()
+            dest = d / top
+            if dest.exists() and not force:
+                print(f"{top} is already installed")
+                return top
+            tmp_dir = tempfile.mkdtemp(prefix=".saintos-x-", dir=d)
+            print(f"Unpacking {top}...", file=sys.stderr)
+            tf.extractall(tmp_dir, filter="data")
+        if not (Path(tmp_dir) / top / "compatibilitytool.vdf").is_file():
+            raise Fail(f"{top} has no compatibilitytool.vdf: not a Steam compatibility tool")
+        if dest.exists():
+            shutil.rmtree(dest)
+        os.rename(Path(tmp_dir) / top, dest)
+        print(f"Installed {top}. Restart Steam, then pick it in a game's Properties > Compatibility.")
+        return top
+    finally:
+        Path(tmp_file).unlink(missing_ok=True)
+        if tmp_dir:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def dir_mb(path):
+    return sum(f.stat().st_size for f in Path(path).rglob("*") if f.is_file() and not f.is_symlink()) / (1 << 20)
+
+
+def cmd_list(_):
+    names = installed()
+    d = tools_dir()
+    if names:
+        order = {"ge": 0, "cachyos": 1, "other": 2}
+        rows = sorted(names, key=lambda n: (order[flavor_of(n)], natural_key(n)))
+        width = max(len(n) for n in rows)
+        print(f"{'Installed':<{width}}  {'Flavor':<8}  Size")
+        for n in rows:
+            print(f"{n:<{width}}  {flavor_of(n):<8}  {dir_mb(d / n):.0f} MB")
+    else:
+        print("No custom Proton installed yet (Steam's own Proton versions aren't listed here).")
+    try:
+        newest = [f"{LABEL[f]} {release(f)['tag_name']}" for f in ("ge", "cachyos")]
+        print("Newest: " + ", ".join(newest))
+    except Fail:
+        print("Newest: unknown (offline?)")
+    return 0
+
+
+def cmd_install(a):
+    if a.flavor == "ge" and a.variant:
+        raise Fail("--variant is only for cachyos")
+    install(a.flavor, a.version, a.variant or "x86_64", a.force)
+    return 0
+
+
+def cmd_update(_):
+    names = installed()
+    flavors = [f for f in ("ge", "cachyos") if any(flavor_of(n) == f for n in names)]
+    if not flavors:
+        print("Nothing installed yet. Try: saintctl proton install ge")
+        return 0
+    updated = []
+    for f in flavors:
+        newest = [n for n in names if flavor_of(n) == f][-1]
+        variant = "x86_64_v3" if newest.endswith("x86_64_v3") else "x86_64"
+        rel = release(f)
+        archive, _ = pick_assets(rel, f, variant)
+        top_guess = re.sub(r"\.tar\.(gz|xz)$", "", archive["name"])
+        if rel["tag_name"] in names or top_guess in names:
+            continue
+        before = set(installed())
+        install(f, rel["tag_name"], variant)
+        if set(installed()) != before:
+            updated.append(f"{LABEL[f]} {rel['tag_name']}")
+    print("Updated: " + ", ".join(updated) if updated else "Everything is up to date")
+    return 0
+
+
+def cmd_remove(a):
+    name = a.name
+    if not name or "/" in name or name in (".", "..") or name.startswith("."):
+        raise Fail(f"'{name}' isn't a tool name (see saintctl proton list)")
+    path = tools_dir() / name
+    if not (path / "compatibilitytool.vdf").is_file():
+        raise Fail(f"No installed tool named '{name}' (see saintctl proton list)")
+    shutil.rmtree(path)
+    print(f"Removed {name}. Games set to use it fall back to Steam's default.")
+    return 0
+
+
+def cmd_clean(a):
+    if a.keep < 1:
+        raise Fail("--keep must be 1 or more")
+    names = installed()
+    removed = 0
+    for f in ("ge", "cachyos"):
+        mine = [n for n in names if flavor_of(n) == f]
+        for old in mine[:-a.keep]:
+            shutil.rmtree(tools_dir() / old)
+            print(f"Removed {old}")
+            removed += 1
+    if not removed:
+        print("Nothing to remove")
+    return 0
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="saintctl proton", description="Install, update or remove GE-Proton and Proton-CachyOS for Steam.")
+    sub = ap.add_subparsers(dest="cmd", required=True, metavar="COMMAND")
+    sub.add_parser("list", help="installed tools and the newest releases").set_defaults(fn=cmd_list)
+    p = sub.add_parser("install", help="install GE-Proton (ge) or Proton-CachyOS (cachyos)")
+    p.add_argument("flavor", choices=("ge", "cachyos"))
+    p.add_argument("--version", metavar="TAG", help="a release tag instead of the newest")
+    p.add_argument("--variant", choices=VARIANTS, help="cachyos only: x86_64 (default) or x86_64_v3 (CPUs from about 2015 on)")
+    p.add_argument("--force", action="store_true", help="reinstall if it is already there")
+    p.set_defaults(fn=cmd_install)
+    sub.add_parser("update", help="install the newest release of each flavor you have").set_defaults(fn=cmd_update)
+    p = sub.add_parser("remove", help="remove one installed tool")
+    p.add_argument("name", help="a name shown by `saintctl proton list`")
+    p.set_defaults(fn=cmd_remove)
+    p = sub.add_parser("clean", help="keep the newest N of each flavor, remove the rest")
+    p.add_argument("--keep", type=int, default=2, metavar="N")
+    p.set_defaults(fn=cmd_clean)
+    args = ap.parse_args()
+
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        print("Run this as your own user, not root", file=sys.stderr)
+        return 1
+    try:
+        return args.fn(args)
+    except Fail as e:
+        print(e, file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("\nStopped. Nothing was left half-installed.", file=sys.stderr)
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())

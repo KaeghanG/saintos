@@ -1,0 +1,91 @@
+/* SaintOS launcher look. The colors come from the current theme (saintctl theme), written to saintos-colors.css. */
+@import "saintos-colors.css";
+
+* {
+    all: unset;
+    font-family: "JetBrains Mono", "Symbols Nerd Font", sans-serif;
+}
+
+.box-wrapper {
+    background: alpha(@bg, 0.96);
+    color: @fg;
+    border: 1px solid alpha(@accent, 0.55);
+    border-radius: 16px;
+    padding: 18px;
+    box-shadow: 0 18px 40px alpha(black, 0.45);
+}
+
+.search-container { border-radius: 10px; }
+
+.input {
+    background: @bg_alt;
+    color: @fg;
+    caret-color: @accent;
+    border-radius: 10px;
+    padding: 10px 12px;
+}
+.input placeholder { color: @fg_dim; }
+.input selection { background: alpha(@accent, 0.35); }
+
+.list { color: @fg; }
+
+.item-box {
+    border-radius: 10px;
+    padding: 8px 10px;
+}
+child:selected .item-box,
+row:selected .item-box {
+    background: alpha(@accent, 0.20);
+    box-shadow: inset 3px 0 0 @accent;
+}
+.item-subtext { color: @fg_dim; font-size: 12px; }
+.item-quick-activation {
+    background: alpha(@accent, 0.20);
+    color: @accent_bright;
+    border-radius: 6px;
+    padding: 4px 8px;
+}
+
+.calc .item-text { font-size: 22px; color: @accent_bright; }
+.symbols .item-image { font-size: 24px; }
+.item-image-text { font-size: 28px; }
+
+.preview {
+    background: @bg_alt;
+    border: 1px solid alpha(@accent, 0.3);
+    border-radius: 10px;
+    padding: 8px;
+    color: @fg;
+}
+
+.placeholder, .elephant-hint, .preview-box { color: @fg_dim; }
+
+.keybinds {
+    padding-top: 10px;
+    border-top: 1px solid alpha(@accent, 0.25);
+    font-size: 12px;
+    color: @fg_dim;
+}
+.keybind-label {
+    padding: 1px 5px;
+    border-radius: 4px;
+    border: 1px solid alpha(@fg_dim, 0.6);
+}
+
+.error {
+    padding: 10px;
+    background: @urgent;
+    color: @bg;
+    border-radius: 8px;
+}
+
+popover {
+    background: @bg_alt;
+    border: 1px solid alpha(@accent, 0.4);
+    border-radius: 14px;
+    padding: 8px;
+}
+
+scrollbar { opacity: 0; }
+.normal-icons { -gtk-icon-size: 18px; }
+.large-icons { -gtk-icon-size: 32px; }

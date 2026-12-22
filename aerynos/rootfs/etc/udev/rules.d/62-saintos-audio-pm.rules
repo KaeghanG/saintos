@@ -1,0 +1,4 @@
+# SaintOS: no audio power saving while on AC power. Its on/off switching causes pops and crackles on some
+# laptops' built-in sound (from CachyOS). On battery it goes back on, which saves a little power.
+SUBSYSTEM=="power_supply", ENV{POWER_SUPPLY_ONLINE}=="1", TEST=="/sys/module/snd_hda_intel/parameters/power_save", RUN+="/usr/bin/sh -c 'echo 0 > /sys/module/snd_hda_intel/parameters/power_save'"
+SUBSYSTEM=="power_supply", ENV{POWER_SUPPLY_ONLINE}=="0", TEST=="/sys/module/snd_hda_intel/parameters/power_save", RUN+="/usr/bin/sh -c 'echo 1 > /sys/module/snd_hda_intel/parameters/power_save'"

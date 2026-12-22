@@ -2,9 +2,9 @@
 
 A tinkerer's playground built on **[aerynOS](https://aerynos.com)**, with the **Niri** scrolling tiling compositor, tuned out of the box for **gaming** and **development**.
 
-> **Status: v0.1.0 prototype.** It builds a live ISO that boots straight into Niri. There is no installer yet, and
-> aerynOS itself is still alpha. Tested so far only in VirtualBox: not yet on real hardware, NVIDIA GPUs, or with
-> Steam games.
+> **Status: v0.1.0 prototype.** It builds a live ISO that boots straight into Niri and installs to a disk with
+> `saint-install`. aerynOS itself is still alpha. Tested so far only in VirtualBox: not yet on real hardware,
+> NVIDIA GPUs, or with Steam games.
 
 ![SaintOS live session: Niri with Waybar, the dusk wallpaper and the key overlay](docs/screenshot-saintos.png)
 
@@ -16,7 +16,8 @@ A tinkerer's playground built on **[aerynOS](https://aerynos.com)**, with the **
 
 ## What's in it
 
-- **Desktop:** Niri with SaintOS defaults (desert-dusk accent, rounded corners, Omarchy-style keys), Waybar, fuzzel launcher, mako notifications, Alacritty, yazi file manager, greetd autologin
+- **Desktop:** Niri with SaintOS defaults (rounded corners, Omarchy-style keys), Waybar, walker launcher, swaync notification center, hyprlock lock screen, Alacritty, Nautilus and yazi, night light, a boot splash, greetd autologin
+- **Themes:** Dark Angelic, Angelic and Dusk, switched together for Niri, Waybar, the terminal, the launcher, notifications and the lock screen (`saintctl theme`)
 - **Gaming:** Steam, gamescope, GameMode, MangoHud, protontricks, LACT for GPU tuning, Vulkan tools
 - **GPUs:** Mesa for AMD and Intel; NVIDIA's driver with the open kernel modules, 32-bit libraries and VA-API
 - **Apps and tools:** Firefox, Flatpak with Flathub, GParted, starship prompt, fastfetch
@@ -41,7 +42,7 @@ Chosen from a research pass over what measurably helps games (see [`aerynos/READ
 
 ### `saintctl`, the SaintOS control tool
 
-Click the mode in the top-right of the bar, or press `Super+P`, for a menu. From a terminal:
+Click the mode in the top-right of the bar, or press `Super+P`, for a menu of everything below. From a terminal:
 
 ```bash
 saintctl status                 # mode, power profile, scheduler, zram, NTSYNC, GameMode
@@ -51,6 +52,19 @@ saintctl sched bpfland --save   # switch scheduler and keep it after reboot
 saintctl sched off              # back to the kernel's own scheduler (EEVDF)
 saintctl doctor                 # check the tweaks above and say how to fix what's off
 ```
+
+More commands, each with its own `--help`:
+
+| Command | What it does |
+|---|---|
+| `saintctl tweaks` | Tweak Center: every SaintOS tweak with a switch, what it does, and how well it's proven |
+| `saintctl update`, `saintctl updates` | Update packages, Flatpaks and firmware; pending updates (checked every 6 hours, shown in Waybar) |
+| `saintctl rollback` | Go back to an earlier system state (undo an update) |
+| `saintctl kernel` | List kernels, install lts or gaming, pick which one boots |
+| `saintctl proton`, `saintctl protondb`, `saintctl launch-options` | GE-Proton and Proton-CachyOS; a game's ProtonDB rating; Steam launch options for every game at once |
+| `saintctl vrr`, `saintctl nightlight`, `saintctl audio`, `saintctl controller` | Variable refresh rate; warmer screen at night; sound output and the Proton crackle fix; controllers and battery levels |
+| `saintctl apps`, `saintctl devpack` | Popular apps from Flathub; developer tools (containers, distrobox, editors, lazygit, GitHub CLI) |
+| `saintctl theme`, `saintctl build` | Switch themes; remix SaintOS into your own ISO |
 
 | Mode | Power profile | CPU scheduler |
 |---|---|---|
@@ -65,9 +79,11 @@ Steam launch options: `saint-game %command%` adds GameMode (and so Gaming mode) 
 | Keys | Action |
 |---|---|
 | `Super+Return` or `Super+T` | Terminal (Alacritty) |
-| `Super+Space` or `Super+D` | App launcher (fuzzel) |
-| `Super+B` / `Super+E` / `Super+G` | Firefox / files (yazi) / Steam |
-| `Super+P` | SaintOS menu: modes and CPU schedulers |
+| `Super+Space` or `Super+D` | App launcher (walker) |
+| `Super+B` / `Super+E` / `Super+G` | Firefox / files / Steam |
+| `Super+P` | SaintOS menu: modes, theme, tweaks, updates |
+| `Super+N` | Notification center |
+| `Super+Alt+L` | Lock the screen |
 | `Super+O` | Overview of all workspaces |
 | `Super+Shift+/` | Show all keys |
 | `Super+Shift+E` | Log out |
@@ -83,26 +99,30 @@ cd aerynos
 sudo env PATH="$PATH" STONE_CACHE=/var/cache/stones ./build-iso.sh -y -c zstd3 -r unstable
 ```
 
-The ISO (about 3.6 GB, UEFI only), its package list and sha256 land in `aerynos/out/`. [`aerynos/pkglist`](aerynos/pkglist) lists the packages, [`aerynos/post-install.sh`](aerynos/post-install.sh) runs inside the image (branding, live user, services), and [`aerynos/rootfs/`](aerynos/rootfs) is copied over the image (configs, `saintctl`).
+The ISO (about 3.6 GB, UEFI only), its package list and sha256 land in `aerynos/out/`. [`aerynos/pkglist`](aerynos/pkglist) lists the packages, [`aerynos/post-install.sh`](aerynos/post-install.sh) runs inside the image (branding, live user, services), and [`aerynos/rootfs/`](aerynos/rootfs) holds the SaintOS files. They ship as the `moss` package `saintos-desktop` ([`aerynos/package/`](aerynos/package)) from a repository inside the image, so they survive `moss` updates.
 
 ## Try it
 
 Boot the ISO in a VM or write it to a USB stick. The live session logs in as `live` (no password) straight into Niri.
 
+To install, open **Install SaintOS** from the launcher or the `Super+P` menu, or run `sudo saint-install`. It either erases the disk you pick or installs into its free space next to Windows or another Linux, and sets up UEFI boot with systemd-boot (an ESP plus an XBOOTLDR `/boot`, the aerynOS layout), XFS, ext4 or btrfs, your user, and either the lock screen or a text login. Erasing a disk has been tested in a VM; installing next to another system hasn't been tested yet.
+
 Known issues:
 
-- The live user has no password, so don't lock the screen (`Super+Alt+L`): there is nothing to unlock it with.
-- In VirtualBox with 3D acceleration, Alacritty opens as a blank window. Use `Ctrl+Alt+F2` for a text console in the VM.
-- `saintctl` and `saint-game` disappear after installing packages with `moss` on the running live system. They need to become a package in a SaintOS repository.
+- The live user has no password, so don't lock the screen in the live session: there is nothing to unlock it with.
+- The boot menu says "aerynOS": systemd-boot takes the name from aerynOS's own release file.
+- Tool updates need a public SaintOS package repository, which doesn't exist yet. Until then, new SaintOS tools arrive with a new ISO.
 - aerynOS's `systemd-loop@…sr0.service` fails on the live CD (harmless).
 
 ## Roadmap
 
-- [ ] Installer
-- [ ] SaintOS package repository (`saintctl`, branding, configs as `moss` packages)
+- [x] Installer (`saint-install`)
+- [x] SaintOS tools, branding and configs as a `moss` package (`saintos-desktop`)
+- [ ] Public SaintOS package repository, so the tools update without a new ISO
 - [ ] Test on real hardware: Intel + NVIDIA laptop, AMD and Intel Arc desktops
-- [ ] Niri variable refresh rate for games, and a gamescope session
-- [ ] SaintOS wallpaper and branding
+- [x] Variable refresh rate for games (`saintctl vrr`)
+- [ ] A gamescope couch mode
+- [ ] New SaintOS artwork
 
 ## Earlier: Dust Devil OS (openSUSE Tumbleweed)
 
@@ -110,6 +130,6 @@ SaintOS started as **Dust Devil OS**, the same desktop on openSUSE Tumbleweed bu
 
 ## Credits
 
-Built on [aerynOS](https://aerynos.com). `aerynos/build-iso.sh` is derived from aerynOS [img-tests](https://github.com/AerynOS/img-tests) (MPL-2.0). The default Niri config is adapted from [niri](https://github.com/niri-wm/niri)'s own default config (GPL-3.0-or-later). The wallpaper is generated by [`assets/make-wallpaper.py`](assets/make-wallpaper.py).
+Built on [aerynOS](https://aerynos.com). `aerynos/build-iso.sh` is derived from aerynOS [img-tests](https://github.com/AerynOS/img-tests) (MPL-2.0). The default Niri config is adapted from [niri](https://github.com/niri-wm/niri)'s own default config (GPL-3.0-or-later). The wallpapers, emblems and boot splash are generated by scripts in [`assets/`](assets) and [`aerynos/tools/`](aerynos/tools).
 
 SaintOS is not affiliated with or endorsed by the aerynOS project.

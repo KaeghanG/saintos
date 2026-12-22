@@ -1,0 +1,69 @@
+#!/bin/bash
+# summary: Go back to an earlier system state (undo an update): list, previous, to N
+#
+# Every moss transaction (update, install, remove) makes a new system state; the old ones stay on disk.
+#   saintctl rollback            show recent states and pick one
+#   saintctl rollback list       show recent states
+#   saintctl rollback previous   go back to the state before the active one
+#   saintctl rollback to N       go to state N
+# Going back changes /usr (programs and libraries); /etc, /home and your files stay as they are.
+# Reboot afterwards. To undo the rollback, roll "back" to the newer state number.
+set -uo pipefail
+. /usr/libexec/saintos/lib.sh
+
+[ -e /etc/saintos/live-session ] && die "the live session has no earlier states"
+
+# states: lines "ID<TAB>CREATED<TAB>SUMMARY<TAB>PACKAGES", newest first.
+states() {
+    NO_COLOR=1 moss state list 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' | awk '
+        /^State #/ { if (id) print id "\t" created "\t" summary "\t" pkgs
+                     id = $2; sub(/^#/, "", id); summary = $0; sub(/^State #[0-9]+ - /, "", summary); created = ""; pkgs = "" }
+        /^Created:/ { created = $0; sub(/^Created: /, "", created) }
+        /^Packages:/ { pkgs = $2 }
+        END { if (id) print id "\t" created "\t" summary "\t" pkgs }'
+}
+
+active() { moss state get-active 2>/dev/null | tr -dc '0-9'; }
+
+show() {
+    local cur id created summary pkgs n=0
+    cur="$(active)"
+    printf '%-6s %-25s %-9s %s\n' "State" "Created" "Packages" "What"
+    while IFS=$'\t' read -r id created summary pkgs; do
+        n=$((n + 1)); [ "$n" -gt "${1:-10}" ] && break
+        printf '%-6s %-25s %-9s %s%s\n' "#$id" "$created" "$pkgs" "$summary" "$([ "$id" = "$cur" ] && echo "   <- active")"
+    done < <(states)
+}
+
+go_to() {
+    local id="$1" cur
+    [[ "$id" =~ ^[0-9]+$ ]] || die "state must be a number (see: saintctl rollback list)"
+    cur="$(active)"
+    [ "$id" = "$cur" ] && die "state #$id is already active"
+    states | cut -f1 | grep -qx "$id" || die "there is no state #$id (see: saintctl rollback list)"
+    echo "Switching from state #$cur to #$id. Programs in /usr change; your files and settings in /etc and /home don't."
+    read -r -p "Continue? [y/N] " ans
+    [[ "$ans" =~ ^[Yy] ]] || { echo "Nothing changed."; exit 0; }
+    sudo moss state activate "$id" || die "moss couldn't activate state #$id"
+    echo "Done. Reboot now so everything runs from state #$id. To return: saintctl rollback to $cur"
+}
+
+case "${1:-pick}" in
+    list) show "${2:-20}" ;;
+    previous)
+        cur="$(active)"
+        prev="$(states | cut -f1 | awk -v c="$cur" '$1 < c' | head -n 1)"
+        [ -n "$prev" ] || die "there is no state before #$cur"
+        go_to "$prev"
+        ;;
+    to) go_to "${2:-}" ;;
+    pick)
+        show 10
+        echo
+        read -r -p "State number to go back to (Enter to cancel): " id
+        [ -n "$id" ] || exit 0
+        go_to "${id#\#}"
+        ;;
+    -h|--help|help) sed -n '3,11p' "$0" | sed 's/^# \{0,1\}//' ;;
+    *) sed -n '3,11p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+esac

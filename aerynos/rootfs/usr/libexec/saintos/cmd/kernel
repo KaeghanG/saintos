@@ -1,0 +1,72 @@
+#!/bin/bash
+# summary: Kernels: list, install another (lts, gaming), pick which one boots
+#
+# saintctl kernel                  kernels installed, the running one, and the boot menu entries
+# saintctl kernel install FLAVOR   add a kernel: stable (newest), lts (long-term, steadier), gaming (handheld patches)
+# saintctl kernel remove FLAVOR    remove one (never the running kernel or the last one)
+# saintctl kernel default ENTRY    boot this entry by default (an ID from `saintctl kernel`)
+#
+# With an NVIDIA GPU the matching NVIDIA modules come along. Hold Space while booting for the boot menu.
+set -uo pipefail
+. /usr/libexec/saintos/lib.sh
+
+FLAVORS="stable lts gaming"
+has_nvidia() { grep -qx 0x10de /sys/class/drm/card*/device/vendor 2>/dev/null; }
+
+installed_pkgs() {
+    # Names of installed packages, one per line.
+    moss_installed_names
+}
+
+pkgs_for() {
+    local f="$1"
+    echo "linux-$f"
+    if has_nvidia; then
+        if [ "$f" = stable ]; then echo "nvidia-open-gpu-kernel-modules"; else echo "nvidia-open-gpu-kernel-modules-$f"; fi
+    fi
+}
+
+check_flavor() { [[ " $FLAVORS " == *" ${1:-} "* ]] || die "flavor must be one of: $FLAVORS"; }
+
+case "${1:-list}" in
+    list)
+        echo "Running:   $(uname -r)"
+        have="$(installed_pkgs)"
+        echo -n "Installed: "
+        for f in $FLAVORS; do grep -qx "linux-$f" <<<"$have" && echo -n "$f "; done
+        echo
+        if command -v bootctl >/dev/null 2>&1; then
+            echo
+            echo "Boot entries (* = default):"
+            bootctl list --json=short 2>/dev/null | jq -r '.[] | select(.type != "auto" or (.id | test("^auto-(reboot|poweroff|efi)") | not)) |
+                "  \(if .isDefault then "*" else " " end) \(.id)    \(.title // .showTitle // "")"' 2>/dev/null \
+                || echo "  (couldn't read the boot menu: try sudo bootctl list)"
+        fi
+        ;;
+    install)
+        check_flavor "${2:-}"
+        [ -e /etc/saintos/live-session ] && die "the live session can't change kernels"
+        mapfile -t pkgs < <(pkgs_for "$2")
+        echo "Installing: ${pkgs[*]}"
+        sudo moss pkg add "${pkgs[@]}" || die "install failed"
+        echo "Done. It's in the boot menu now (hold Space while booting), or: saintctl kernel default ENTRY"
+        ;;
+    remove)
+        check_flavor "${2:-}"
+        [ -e /etc/saintos/live-session ] && die "the live session can't change kernels"
+        have="$(installed_pkgs)"
+        grep -qx "linux-$2" <<<"$have" || die "linux-$2 isn't installed"
+        count=0; for f in $FLAVORS; do grep -qx "linux-$f" <<<"$have" && count=$((count + 1)); done
+        [ "$count" -gt 1 ] || die "that's your only kernel"
+        # Module folders end in the flavor, e.g. 6.18.67-55.lts
+        case "$(uname -r)" in *".$2"|*"-$2") die "you're running the $2 kernel now: boot another one first" ;; esac
+        mapfile -t pkgs < <(pkgs_for "$2" | while read -r p; do grep -qx "$p" <<<"$have" && echo "$p"; done)
+        sudo moss pkg remove "${pkgs[@]}" || die "remove failed"
+        ;;
+    default)
+        [ -n "${2:-}" ] || die "name the entry ID (see: saintctl kernel)"
+        sudo bootctl set-default "$2" && echo "Default boot entry: $2"
+        ;;
+    -h|--help|help) sed -n '3,9p' "$0" | sed 's/^# \{0,1\}//' ;;
+    *) sed -n '3,9p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+esac

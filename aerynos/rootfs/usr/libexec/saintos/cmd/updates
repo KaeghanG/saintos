@@ -1,0 +1,60 @@
+#!/bin/bash
+# summary: Pending updates: status, check now, or the Waybar indicator
+#
+# saintctl updates           how many updates are waiting, and when SaintOS last looked
+# saintctl updates check     look again now
+# saintctl updates waybar    (for the bar) one JSON line; hidden when there is nothing to update
+#
+# A timer checks every 6 hours (saintos-update-check.timer). To update: saintctl update
+set -uo pipefail
+. /usr/libexec/saintos/lib.sh
+
+STATE=/run/saintos/updates.json
+ICON=$'\xef\x80\xa1'   # arrows (U+F021)
+
+read_state() {
+    MOSS=-1 FLATPAK=0 CHECKED="" ERROR=""
+    [ -r "$STATE" ] || return 1
+    eval "$(jq -r '@sh "MOSS=\(.moss // -1) FLATPAK=\(.flatpak // 0) CHECKED=\(.checked // "") ERROR=\(.error // "")"' "$STATE" 2>/dev/null)" || return 1
+}
+
+total() {
+    local t=0
+    [ "$MOSS" -gt 0 ] 2>/dev/null && t=$((t + MOSS))
+    [ "$FLATPAK" -gt 0 ] 2>/dev/null && t=$((t + FLATPAK))
+    echo "$t"
+}
+
+case "${1:-status}" in
+    status)
+        if [ -e /etc/saintos/live-session ]; then echo "This is the live session: install SaintOS to get updates."; exit 0; fi
+        if ! read_state; then echo "Not checked yet. Run: saintctl updates check"; exit 0; fi
+        if [ "$MOSS" -lt 0 ]; then echo "System packages: unknown (${ERROR:-check failed})"; else echo "System packages: $MOSS"; fi
+        echo "Flatpak apps:    $FLATPAK"
+        echo "Checked:         ${CHECKED/T/ }"
+        [ "$(total)" -gt 0 ] && echo "Update with: saintctl update"
+        ;;
+    check)
+        [ -e /etc/saintos/live-session ] && die "the live session can't be updated"
+        echo "Checking for updates..."
+        systemctl start saintos-update-check.service || die "the check failed (see: journalctl -u saintos-update-check)"
+        exec "$0" status
+        ;;
+    waybar)
+        if ! read_state || [ -e /etc/saintos/live-session ]; then echo '{"text":""}'; exit 0; fi
+        n="$(total)"
+        if [ "$n" -gt 0 ]; then
+            parts=()
+            [ "$MOSS" -gt 0 ] && parts+=("$MOSS system packages")
+            [ "$FLATPAK" -gt 0 ] && parts+=("$FLATPAK Flatpak apps")
+            tip="$(IFS=,; echo "${parts[*]}" | sed 's/,/, /g'). Click to update."
+            jq -cn --arg text "$ICON $n" --arg tip "$tip" '{text: $text, tooltip: $tip, class: "pending"}'
+        elif [ "$MOSS" -lt 0 ]; then
+            jq -cn --arg tip "Couldn't check for updates: ${ERROR:-unknown error}" '{text: "", tooltip: $tip, class: "error"}'
+        else
+            echo '{"text":"","tooltip":"Up to date","class":"none"}'
+        fi
+        ;;
+    -h|--help|help) sed -n '3,9p' "$0" | sed 's/^# \{0,1\}//' ;;
+    *) sed -n '3,9p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+esac

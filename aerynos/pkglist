@@ -12,8 +12,17 @@ kmod
 lvm2
 cryptsetup
 parted
+rsync
+curl
+dosfstools
+xfsprogs
+e2fsprogs
+btrfs-progs
 plymouth
 systemd-boot
+# dracut and microcode, as in aerynOS's own installs (the kernel package ships the initrd itself)
+dracut
+intel-microcode
 sof-firmware
 dmidecode
 usbutils
@@ -40,13 +49,27 @@ niri
 xwayland-satellite
 greetd
 waybar
+walker
+elephant
+elephant-desktopapplications
+elephant-calc
+elephant-clipboard
+elephant-symbols
+elephant-files
+elephant-runner
+elephant-websearch
+elephant-providerlist
+elephant-menus
 fuzzel
-mako
+swaync
 swaybg
-swayidle
-swaylock
+hypridle
+hyprlock
+wl-clip-persist
+wlsunset
 alacritty
 yazi
+nautilus
 hyprpolkitagent
 xdg-desktop-portal-gnome
 xdg-desktop-portal-gtk
@@ -59,12 +82,27 @@ slurp
 brightnessctl
 playerctl
 pavucontrol
+easyeffects
 network-manager-applet
 bluez
+bluetui
 libnotify
 jq
+imagemagick
+btop
+newt
+python
+python-pygobject
+gtk-4
+libadwaita
+gsettings-desktop-schemas
 
-#--- Fonts used by the Waybar, Alacritty, fuzzel and mako configs
+#--- Look (SaintOS themes: saintctl theme)
+adw-gtk3
+papirus-icon-theme
+bibata-cursor-theme
+
+#--- Fonts used by the Waybar, Alacritty, walker and swaync configs
 font-jetbrains-mono-ttf
 font-symbols-nerd
 font-awesome
@@ -76,6 +114,7 @@ liberation-fonts-ttf
 #--- Gaming
 steam
 steam-devices
+evtest
 gamescope
 gamemode
 mangohud
@@ -93,4 +132,5 @@ mesa-demos
 #--- Apps
 firefox
 flatpak
+fwupd
 binary(gparted)

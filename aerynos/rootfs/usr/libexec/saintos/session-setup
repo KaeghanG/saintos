@@ -1,0 +1,15 @@
+#!/bin/sh
+# SaintOS: per-machine fixes at every login (Niri runs this first).
+# VirtualBox and VMware's virtual GPU draw no text with Alacritty's default OpenGL 3.3 renderer, so in
+# those VMs Alacritty uses its GLES2 renderer (~/.config/alacritty/saintos-hardware.toml, imported by
+# alacritty.toml). On real GPUs the file only holds a comment.
+f="${XDG_CONFIG_HOME:-$HOME/.config}/alacritty/saintos-hardware.toml"
+mkdir -p "${f%/*}"
+if [ -d /sys/module/vmwgfx ] || [ -d /sys/module/vboxvideo ]; then
+    want='# Written by SaintOS at login: this is a VirtualBox/VMware VM, whose GPU needs the GLES2 renderer.
+[debug]
+renderer = "gles2"'
+else
+    want='# Written by SaintOS at login: nothing needed on this machine.'
+fi
+[ "$(cat "$f" 2>/dev/null)" = "$want" ] || printf '%s\n' "$want" > "$f"

@@ -1,0 +1,434 @@
+#!/usr/bin/env python3
+# summary: Set Steam launch options for all your games at once (saint-game %command%)
+#
+# SPEC (keep this block; implement below it, Python 3.14 standard library only, no third-party modules):
+#
+# Usage:
+#   saintctl launch-options show [--user ID]
+#   saintctl launch-options apply [--dry-run] [--only APPID ...] [--user ID] [--template "saint-game %command%"]
+#   saintctl launch-options remove [--dry-run] [--only APPID ...] [--user ID]
+#   argparse with subcommands; `--help` works. Exit 0 ok, 1 error, 2 usage error. Never as root (exit 1).
+#
+# Steam must be closed for apply/remove (Steam rewrites the file when it quits): if any /proc/<pid>/comm is
+# exactly "steam" or "steamwebhelper", print "Close Steam first (Steam > Exit), then run this again." and exit 1.
+# `show` and --dry-run work while Steam runs.
+#
+# Files:
+#   Steam folder = first existing of ~/.local/share/Steam, ~/.steam/steam (resolved), ~/.var/app/com.valvesoftware.Steam/data/Steam.
+#   Accounts = numeric folder names in <steam>/userdata except "0". One account -> use it. Several and no --user ->
+#   list them (ID and the "PersonaName" value from that account's localconfig.vdf if present) and exit 2.
+#   Config = <steam>/userdata/<ID>/config/localconfig.vdf. Missing -> "Start Steam once and sign in first" exit 1.
+#   Libraries = every "path" value in <steam>/steamapps/libraryfolders.vdf (fallback <steam>/config/libraryfolders.vdf).
+#   Installed games = each <library>/steamapps/appmanifest_*.acf -> its "appid" and "name" values.
+#   Skip tools: names starting with "Proton", "Steam Linux Runtime", "Steamworks Common", "SteamVR" or app IDs
+#   228980, 1070560, 1391110, 1628350, 1493710, 2180100, 2805730, 3658110.
+#
+# VDF (Valve KeyValues text) parser + writer, written here:
+#   Tokens: double-quoted strings (escapes \" \\ \n \t inside them), "{", "}"; skip whitespace and // comments to end
+#   of line. Grammar: pairs of key then (string value | "{" block "}"). Parse into dict (insertion order kept; a
+#   repeated key keeps its last value). The writer reproduces Steam's layout: top-level key line, then "{" on its own
+#   line, children indented with one tab per depth, key and string value separated by two tabs: "\t\t", nested
+#   blocks as key line, "{" line, children, "}" line; escape \ and " in output. Parse(write(x)) must equal x.
+#   Lookups of keys are case-insensitive (Steam mixes "Software"/"software", "Valve"/"valve") but keep the
+#   existing spelling when writing.
+#   Launch options live at: UserLocalConfigStore > Software > Valve > Steam > apps > <appid> > LaunchOptions.
+#   Create missing blocks on the way when writing (spell new ones exactly like that path).
+#
+# show: one line per installed game sorted by name: "<appid>  <name>  -> <options or (none)>".
+# apply: for each installed game (or only --only IDs, which must be installed games, else error):
+#   current = LaunchOptions or "".
+#   - "saint-game" already in current -> skip ("already set").
+#   - current empty -> template.
+#   - "%command%" in current -> replace its first occurrence with the template (template contains %command%).
+#   - otherwise (plain arguments like "-novid") -> template + " " + current.
+#   Print "<name>: '<old>' -> '<new>'" for each change.
+# remove: in current, replace "saint-game %command%" with "%command%" (also "SAINT_NO_HUD=1 saint-game %command%");
+#   if the result is exactly "%command%" or empty, delete the LaunchOptions key. Print each change.
+# Writing (not in --dry-run, and only if something changed): copy the file to
+#   localconfig.vdf.saintos-backup-<YYYYmmdd-HHMMSS> first, write the new text to localconfig.vdf.tmp in the same
+#   folder with the same permissions, then os.replace. End with "Changed N games, skipped M. Backup: <path>" or
+#   "Nothing to change."
+
+import argparse
+import os
+import shutil
+import sys
+import time
+from pathlib import Path
+
+TOOL_PREFIXES = ("Proton", "Steam Linux Runtime", "Steamworks Common", "SteamVR")
+TOOL_IDS = {"228980", "1070560", "1391110", "1628350", "1493710", "2180100", "2805730", "3658110"}
+DEFAULT_TEMPLATE = "saint-game %command%"
+APPS_PATH = ("UserLocalConfigStore", "Software", "Valve", "Steam", "apps")
+
+
+class Fail(Exception):
+    def __init__(self, msg, code=1):
+        super().__init__(msg)
+        self.code = code
+
+
+# ── VDF (Valve KeyValues text) ──────────────────────────────────────────────────
+# A block is a list of [key, value] pairs; a value is a str or another block. Lists keep order and repeated
+# keys, so writing a parsed file gives back the same data.
+
+def vdf_tokens(text):
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if c in " \t\r\n\ufeff":
+            i += 1
+        elif c == "/" and text.startswith("//", i):
+            j = text.find("\n", i)
+            i = n if j < 0 else j + 1
+        elif c in "{}":
+            yield c
+            i += 1
+        elif c == '"':
+            out, i = [], i + 1
+            while i < n and text[i] != '"':
+                if text[i] == "\\" and i + 1 < n:
+                    nxt = text[i + 1]
+                    out.append({"n": "\n", "t": "\t", "\\": "\\", '"': '"'}.get(nxt, "\\" + nxt))
+                    i += 2
+                else:
+                    out.append(text[i])
+                    i += 1
+            if i >= n:
+                raise Fail("localconfig.vdf: unterminated string")
+            yield ("str", "".join(out))
+            i += 1
+        else:
+            j = i
+            while j < n and text[j] not in ' \t\r\n{}"':
+                j += 1
+            yield ("str", text[i:j])
+            i = j
+
+
+def vdf_parse(text):
+    toks = list(vdf_tokens(text))
+    pos = 0
+
+    def block(top):
+        nonlocal pos
+        items = []
+        while pos < len(toks):
+            t = toks[pos]
+            if t == "}":
+                if top:
+                    raise Fail("localconfig.vdf: unexpected }")
+                pos += 1
+                return items
+            if t == "{":
+                raise Fail("localconfig.vdf: unexpected {")
+            key = t[1]
+            pos += 1
+            if pos >= len(toks):
+                raise Fail("localconfig.vdf: key without value")
+            v = toks[pos]
+            if v == "{":
+                pos += 1
+                items.append([key, block(False)])
+            elif v == "}":
+                raise Fail("localconfig.vdf: key without value")
+            else:
+                items.append([key, v[1]])
+                pos += 1
+            # Conditionals like [$WIN32] after a value or block: skip them.
+            while pos < len(toks) and toks[pos] not in ("{", "}") and toks[pos][1].startswith("[$"):
+                pos += 1
+        if not top:
+            raise Fail("localconfig.vdf: missing }")
+        return items
+
+    return block(True)
+
+
+def vdf_escape(s):
+    return s.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def vdf_write(items, depth=0):
+    out = []
+    pad = "\t" * depth
+    for key, value in items:
+        if isinstance(value, list):
+            out.append(f'{pad}"{vdf_escape(key)}"\n{pad}{{\n')
+            out.append(vdf_write(value, depth + 1))
+            out.append(f"{pad}}}\n")
+        else:
+            out.append(f'{pad}"{vdf_escape(key)}"\t\t"{vdf_escape(value)}"\n')
+    return "".join(out)
+
+
+def vdf_get(items, key):
+    """The last pair whose key matches, case-insensitively (Steam mixes Software/software)."""
+    k = key.lower()
+    for pair in reversed(items):
+        if pair[0].lower() == k:
+            return pair
+    return None
+
+
+def vdf_block(items, path, create):
+    """Follow a path of keys to a block; create missing blocks when asked."""
+    for key in path:
+        pair = vdf_get(items, key)
+        if pair is None or not isinstance(pair[1], list):
+            if not create:
+                return None
+            if pair is None:
+                pair = [key, []]
+                items.append(pair)
+            else:
+                pair[1] = []
+        items = pair[1]
+    return items
+
+
+# ── Steam ───────────────────────────────────────────────────────────────────────
+
+def steam_dir():
+    home = Path.home()
+    for c in (home / ".local/share/Steam", home / ".steam/steam", home / ".var/app/com.valvesoftware.Steam/data/Steam"):
+        if c.is_dir():
+            return c.resolve()
+    raise Fail("Steam isn't set up yet: start Steam once and sign in first")
+
+
+def steam_running():
+    for comm in Path("/proc").glob("[0-9]*/comm"):
+        try:
+            if comm.read_text().strip() in ("steam", "steamwebhelper"):
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def read_vdf(path):
+    return vdf_parse(path.read_text(encoding="utf-8", errors="surrogateescape"))
+
+
+def pick_account(steam, wanted):
+    ud = steam / "userdata"
+    ids = sorted(p.name for p in ud.iterdir() if p.is_dir() and p.name.isdigit() and p.name != "0") if ud.is_dir() else []
+    if not ids:
+        raise Fail("Start Steam once and sign in first")
+    if wanted:
+        if wanted not in ids:
+            raise Fail(f"No Steam account {wanted} here. Accounts: {', '.join(ids)}")
+        return wanted
+    if len(ids) == 1:
+        return ids[0]
+    lines = ["Several Steam accounts use this PC. Pick one with --user ID:"]
+    for i in ids:
+        name = ""
+        try:
+            pair = vdf_get(vdf_block(read_vdf(ud / i / "config/localconfig.vdf"), ("UserLocalConfigStore", "friends"), False) or [], "PersonaName")
+            name = pair[1] if pair and isinstance(pair[1], str) else ""
+        except (OSError, Fail):
+            pass
+        lines.append(f"  {i}  {name}")
+    raise Fail("\n".join(lines), code=2)
+
+
+def installed_games(steam):
+    libs = [steam]
+    for f in (steam / "steamapps/libraryfolders.vdf", steam / "config/libraryfolders.vdf"):
+        if f.is_file():
+            try:
+                root = read_vdf(f)
+            except (OSError, Fail):
+                continue
+            top = root[0][1] if root and isinstance(root[0][1], list) else []
+            for _, entry in top:
+                if isinstance(entry, list):
+                    pair = vdf_get(entry, "path")
+                    if pair and isinstance(pair[1], str):
+                        libs.append(Path(pair[1]))
+            break
+    games, seen = {}, set()
+    for lib in libs:
+        try:
+            key = lib.resolve()
+        except OSError:
+            continue
+        if key in seen:
+            continue
+        seen.add(key)
+        for acf in sorted((lib / "steamapps").glob("appmanifest_*.acf")):
+            try:
+                st = read_vdf(acf)
+            except (OSError, Fail):
+                continue
+            block = st[0][1] if st and isinstance(st[0][1], list) else []
+            appid = (vdf_get(block, "appid") or [None, ""])[1]
+            name = (vdf_get(block, "name") or [None, ""])[1]
+            if not isinstance(appid, str) or not appid.isdigit():
+                continue
+            if appid in TOOL_IDS or str(name).startswith(TOOL_PREFIXES):
+                continue
+            games[appid] = name or f"App {appid}"
+    return games
+
+
+# ── commands ────────────────────────────────────────────────────────────────────
+
+def load(args, for_writing):
+    steam = steam_dir()
+    if for_writing and not args.dry_run and steam_running():
+        raise Fail("Close Steam first (Steam > Exit), then run this again.")
+    account = pick_account(steam, args.user)
+    cfg = steam / "userdata" / account / "config" / "localconfig.vdf"
+    if not cfg.is_file():
+        raise Fail("Start Steam once and sign in first")
+    data = read_vdf(cfg)
+    if not data or vdf_get(data, "UserLocalConfigStore") is None:
+        raise Fail(f"{cfg} doesn't look like Steam's localconfig.vdf")
+    return steam, cfg, data
+
+
+def targets(args, games):
+    if not getattr(args, "only", None):
+        return sorted(games, key=lambda a: games[a].lower())
+    bad = [a for a in args.only if a not in games]
+    if bad:
+        raise Fail(f"Not installed (or not a game): {', '.join(bad)}. See: saintctl launch-options show")
+    return args.only
+
+
+def options_of(apps, appid):
+    block = vdf_block(apps, (appid,), False) if apps is not None else None
+    pair = vdf_get(block, "LaunchOptions") if block is not None else None
+    return pair[1] if pair and isinstance(pair[1], str) else ""
+
+
+def set_options(apps, appid, value):
+    block = vdf_block(apps, (appid,), True)
+    pair = vdf_get(block, "LaunchOptions")
+    if value:
+        if pair:
+            pair[1] = value
+        else:
+            block.append(["LaunchOptions", value])
+    elif pair:
+        block.remove(pair)
+        if not block:  # nothing else stored for this game: drop its empty entry
+            entry = vdf_get(apps, appid)
+            if entry is not None:
+                apps.remove(entry)
+
+
+def save(cfg, data, changed, skipped, dry_run):
+    if not changed:
+        print("Nothing to change.")
+        return
+    if dry_run:
+        print(f"Would change {changed} games, skip {skipped}. (Dry run: nothing written.)")
+        return
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    backup = cfg.with_name(f"localconfig.vdf.saintos-backup-{stamp}")
+    n = 1
+    while backup.exists():  # never overwrite an earlier backup
+        backup = cfg.with_name(f"localconfig.vdf.saintos-backup-{stamp}-{n}")
+        n += 1
+    shutil.copy2(cfg, backup)
+    tmp = cfg.with_name("localconfig.vdf.tmp")
+    with open(tmp, "w", encoding="utf-8", errors="surrogateescape", newline="\n") as f:
+        f.write(vdf_write(data))
+    shutil.copymode(cfg, tmp)
+    os.replace(tmp, cfg)
+    print(f"Changed {changed} games, skipped {skipped}. Backup: {backup}")
+
+
+def cmd_show(args):
+    steam, _, data = load(args, False)
+    games = installed_games(steam)
+    apps = vdf_block(data, APPS_PATH, False)
+    if not games:
+        print("No installed games found.")
+    for appid in sorted(games, key=lambda a: games[a].lower()):
+        print(f"{appid:>8}  {games[appid]}  -> {options_of(apps, appid) or '(none)'}")
+    return 0
+
+
+def cmd_apply(args):
+    if "%command%" not in args.template:
+        raise Fail("--template must contain %command%", code=2)
+    steam, cfg, data = load(args, True)
+    games = installed_games(steam)
+    apps = vdf_block(data, APPS_PATH, True)
+    changed = skipped = 0
+    for appid in targets(args, games):
+        old = options_of(apps, appid)
+        if "saint-game" in old:
+            skipped += 1
+            continue
+        if not old.strip():
+            new = args.template
+        elif "%command%" in old:
+            new = old.replace("%command%", args.template, 1)
+        else:
+            new = f"{args.template} {old.strip()}"
+        set_options(apps, appid, new)
+        print(f"{games[appid]}: '{old}' -> '{new}'")
+        changed += 1
+    save(cfg, data, changed, skipped, args.dry_run)
+    return 0
+
+
+def cmd_remove(args):
+    steam, cfg, data = load(args, True)
+    games = installed_games(steam)
+    apps = vdf_block(data, APPS_PATH, False)
+    changed = skipped = 0
+    for appid in targets(args, games):
+        old = options_of(apps, appid)
+        new = old.replace("SAINT_NO_HUD=1 saint-game %command%", "%command%").replace("saint-game %command%", "%command%")
+        if new == old:
+            skipped += 1
+            continue
+        if new.strip() in ("", "%command%"):
+            new = ""
+        elif new.startswith("%command% ") and new.count("%command%") == 1:
+            new = new[len("%command% "):]  # plain arguments again, as they were before apply
+        set_options(apps, appid, new)
+        print(f"{games[appid]}: '{old}' -> '{new or '(none)'}'")
+        changed += 1
+    save(cfg, data, changed, skipped, args.dry_run)
+    return 0
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="saintctl launch-options",
+                                 description="Set Steam launch options for all your games at once (saint-game %command%).")
+    sub = ap.add_subparsers(dest="cmd", required=True, metavar="COMMAND")
+    p = sub.add_parser("show", help="each installed game and its launch options")
+    p.add_argument("--user", metavar="ID", help="Steam account folder number, if several people use Steam here")
+    p.set_defaults(fn=cmd_show, dry_run=True)
+    for name, fn, text in (("apply", cmd_apply, "add saint-game to every game (or --only some)"),
+                           ("remove", cmd_remove, "take saint-game out again")):
+        p = sub.add_parser(name, help=text)
+        p.add_argument("--dry-run", action="store_true", help="show what would change, write nothing")
+        p.add_argument("--only", nargs="+", metavar="APPID", help="only these games (app IDs from `show`)")
+        p.add_argument("--user", metavar="ID", help="Steam account folder number")
+        if name == "apply":
+            p.add_argument("--template", default=DEFAULT_TEMPLATE, help=f"what to set (default: {DEFAULT_TEMPLATE})")
+        p.set_defaults(fn=fn)
+    args = ap.parse_args()
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        print("Run this as your own user, not root", file=sys.stderr)
+        return 1
+    try:
+        return args.fn(args)
+    except Fail as e:
+        print(e, file=sys.stderr)
+        return e.code
+    except KeyboardInterrupt:
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())

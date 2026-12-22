@@ -1,0 +1,76 @@
+#!/bin/bash
+# summary: Night light, a warmer screen in the evening: on, off, toggle, set, status
+#
+# saintctl nightlight on | off | toggle | status
+# saintctl nightlight set [--temp K] [--sunset HH:MM] [--sunrise HH:MM]   default 4000 K, 20:00 to 07:00
+# saintctl nightlight start      (Niri runs this at login; starts it if it is on)
+# saintctl nightlight waybar     (one JSON line for the bar)
+set -euo pipefail
+. /usr/libexec/saintos/lib.sh
+
+CONF="${XDG_CONFIG_HOME:-$HOME/.config}/saintos/nightlight.conf"
+ENABLED=0
+TEMP=4000
+SUNSET=20:00
+SUNRISE=07:00
+ICON=$'\xef\x86\x86'   # moon (U+F186)
+
+load() {
+    local k v
+    [ -f "$CONF" ] || return 0
+    while IFS='=' read -r k v; do
+        case "$k" in
+            ENABLED) [[ "$v" =~ ^[01]$ ]] && ENABLED="$v" ;;
+            TEMP) [[ "$v" =~ ^[0-9]{4}$ ]] && TEMP="$v" ;;
+            SUNSET) [[ "$v" =~ ^[0-2][0-9]:[0-5][0-9]$ ]] && SUNSET="$v" ;;
+            SUNRISE) [[ "$v" =~ ^[0-2][0-9]:[0-5][0-9]$ ]] && SUNRISE="$v" ;;
+        esac
+    done < "$CONF"
+}
+
+save() {
+    mkdir -p "$(dirname "$CONF")"
+    printf 'ENABLED=%s\nTEMP=%s\nSUNSET=%s\nSUNRISE=%s\n' "$ENABLED" "$TEMP" "$SUNSET" "$SUNRISE" > "$CONF"
+}
+
+running() { pgrep -x -u "$(id -u)" wlsunset >/dev/null 2>&1; }
+stop() { pkill -x -u "$(id -u)" wlsunset 2>/dev/null || true; }
+start() {
+    running && return 0
+    command -v wlsunset >/dev/null 2>&1 || die "wlsunset isn't installed"
+    setsid -f wlsunset -t "$TEMP" -T 6500 -s "$SUNSET" -S "$SUNRISE" >/dev/null 2>&1
+}
+refresh_bar() { pkill -RTMIN+9 -x -u "$(id -u)" waybar 2>/dev/null || true; }
+
+load
+cmd="${1:-status}"
+shift || true
+case "$cmd" in
+    on) ENABLED=1; save; start; refresh_bar; echo "Night light on: ${TEMP} K from $SUNSET to $SUNRISE" ;;
+    off) ENABLED=0; save; stop; refresh_bar; echo "Night light off" ;;
+    toggle) if [ "$ENABLED" = 1 ]; then exec "$0" off; else exec "$0" on; fi ;;
+    start) [ "$ENABLED" = 1 ] && start; exit 0 ;;
+    set)
+        while [ $# -gt 0 ]; do
+            case "$1" in
+                --temp) [[ "${2:-}" =~ ^[0-9]{4}$ ]] || die "--temp needs a number like 4000"; TEMP="$2"; shift 2 ;;
+                --sunset) [[ "${2:-}" =~ ^[0-2][0-9]:[0-5][0-9]$ ]] || die "--sunset needs HH:MM"; SUNSET="$2"; shift 2 ;;
+                --sunrise) [[ "${2:-}" =~ ^[0-2][0-9]:[0-5][0-9]$ ]] || die "--sunrise needs HH:MM"; SUNRISE="$2"; shift 2 ;;
+                *) die "unknown option $1" ;;
+            esac
+        done
+        save
+        if [ "$ENABLED" = 1 ]; then stop; start; fi
+        echo "Night light: ${TEMP} K from $SUNSET to $SUNRISE ($([ "$ENABLED" = 1 ] && echo on || echo off))"
+        ;;
+    status) echo "Night light $([ "$ENABLED" = 1 ] && echo on || echo off): ${TEMP} K from $SUNSET to $SUNRISE" ;;
+    waybar)
+        if [ "$ENABLED" = 1 ]; then
+            printf '{"text":"%s","class":"on","tooltip":"Night light on: %s K from %s to %s. Click to switch off."}\n' "$ICON" "$TEMP" "$SUNSET" "$SUNRISE"
+        else
+            printf '{"text":"%s","class":"off","tooltip":"Night light off. Click to switch on."}\n' "$ICON"
+        fi
+        ;;
+    -h|--help|help) sed -n '3,8p' "$0" | sed 's/^# \{0,1\}//' ;;
+    *) sed -n '3,8p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+esac

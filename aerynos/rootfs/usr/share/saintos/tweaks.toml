@@ -1,0 +1,107 @@
+# SaintOS Tweak Center catalog (saintctl tweaks). Add your own in ~/.config/saintos/tweaks.toml: same format,
+# and an entry with the same id replaces the one here.
+#
+# Evidence grades, from the SaintOS gaming research (reports/Linux gaming performance on aerynOS.md):
+#   A  measured, repeatable gains or a documented fix        B  good evidence or a sound reason, little measurement
+#   C  plausible, weak or mixed evidence                     X  measured to hurt (SaintOS doesn't ship those)
+#
+# Kinds:
+#   switch: `check` exits 0 when on; `on` and `off` are commands.
+#   choice: `current` prints the current value; `set` runs with {value} replaced; options = [[value, label], ...].
+#   conf:   a KEY=1 line in `file` (on) or no line (off). saint-game reads ~/.config/saintos/game.conf this way.
+# Commands run with sh -c as you; anything needing root goes through saintctl, which asks polkit.
+
+[[tweak]]
+id = "mode"
+kind = "choice"
+group = "Performance"
+title = "Performance mode"
+grade = "A"
+about = "Gaming: performance power profile and the flash CPU scheduler. Battery: power saving and lavd. Balanced: the defaults. GameMode switches to Gaming by itself while a game runs."
+current = "saintctl status | sed -n 's/^Mode: //p'"
+set = "saintctl mode {value}"
+options = [["gaming", "Gaming"], ["balanced", "Balanced"], ["battery", "Battery"]]
+
+[[tweak]]
+id = "sched"
+kind = "choice"
+group = "Performance"
+title = "CPU scheduler"
+grade = "B"
+about = "sched_ext schedulers change how the CPU shares time between programs. flash and lavd helped 1% lows in tests on hybrid Intel and AMD CPUs; results vary per game. Until reboot; Performance mode sets this too."
+current = "saintctl status | sed -n 's/^CPU scheduler: //p'"
+set = "if [ {value} = eevdf ]; then saintctl sched off; else saintctl sched {value}; fi"
+options = [["flash", "flash"], ["lavd", "lavd"], ["bpfland", "bpfland"], ["cosmos", "cosmos"], ["eevdf", "Kernel default (EEVDF)"]]
+
+[[tweak]]
+id = "vrr"
+kind = "switch"
+group = "Display"
+title = "Variable refresh rate for games"
+grade = "B"
+about = "FreeSync / G-Sync while a game window shows, for smooth motion below the panel's refresh rate. Off on the desktop, where it can make the cursor stutter."
+check = "test ! -e \"${XDG_CONFIG_HOME:-$HOME/.config}/saintos/vrr-off\""
+on = "saintctl vrr on"
+off = "saintctl vrr off"
+
+[[tweak]]
+id = "nightlight"
+kind = "switch"
+group = "Display"
+title = "Night light"
+grade = "B"
+about = "Warmer colors from 20:00 to 07:00 (saintctl nightlight set changes the times)."
+check = "grep -qx 'ENABLED=1' \"${XDG_CONFIG_HOME:-$HOME/.config}/saintos/nightlight.conf\""
+on = "saintctl nightlight on"
+off = "saintctl nightlight off"
+
+[[tweak]]
+id = "hud"
+kind = "conf"
+group = "Games"
+title = "Hide the MangoHud overlay"
+grade = "A"
+about = "saint-game shows FPS, frame times, temperatures and clocks by default (Right Shift + F12 hides it in game). Switch on to start games without it."
+file = "~/.config/saintos/game.conf"
+key = "NO_HUD"
+
+[[tweak]]
+id = "dgpu"
+kind = "conf"
+group = "Games"
+title = "Keep games on the default GPU"
+grade = "A"
+about = "On laptops with two GPUs, saint-game runs games on the fast discrete one. Switch on to keep them on the integrated GPU (cooler, longer battery)."
+file = "~/.config/saintos/game.conf"
+key = "NO_DGPU"
+
+[[tweak]]
+id = "dlss"
+kind = "conf"
+group = "Games"
+title = "Newest DLSS model in every game (NVIDIA)"
+grade = "C"
+about = "Lets Proton swap in the newest DLSS files and model, which usually looks sharper. It changes game files at run time, so avoid it in games with anti-cheat."
+file = "~/.config/saintos/game.conf"
+key = "DLSS_LATEST"
+
+[[tweak]]
+id = "lowlatency"
+kind = "conf"
+group = "Games"
+title = "Low-latency mode (Proton-CachyOS)"
+grade = "C"
+about = "Proton-CachyOS's low-latency DXVK and VKD3D: less input lag for a few FPS. Only does something with Proton-CachyOS (saintctl proton install cachyos)."
+file = "~/.config/saintos/game.conf"
+key = "LOWLATENCY"
+
+[[tweak]]
+id = "crackle"
+kind = "switch"
+group = "Sound"
+title = "Crackle fix for Proton games"
+grade = "B"
+about = "A bigger audio buffer for Windows games only (about 21 ms), the fix Nobara ships. Use it if a game's sound crackles or pops."
+check = "test -f \"${XDG_CONFIG_HOME:-$HOME/.config}/pipewire/pipewire-pulse.conf.d/90-saintos-wine-crackle.conf\""
+on = "saintctl audio crackle-fix on"
+off = "saintctl audio crackle-fix off"

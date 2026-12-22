@@ -1,0 +1,70 @@
+#!/bin/bash
+# summary: Install popular apps that just work (Discord, Vesktop, OBS, Heroic...) from Flathub
+#
+# saintctl apps                 list the apps and which are installed
+# saintctl apps install NAME... install (e.g. saintctl apps install discord obs)
+# saintctl apps remove NAME...  remove
+#
+# Apps come from Flathub as Flatpaks, installed for your user (no password needed).
+# Discord: screen sharing works through the desktop portal; Vesktop is a Discord client with better
+# Wayland screen sharing (sound included) if Discord's own is choppy.
+set -uo pipefail
+. /usr/libexec/saintos/lib.sh
+
+# name|Flathub ID|what it is
+APPS="discord|com.discordapp.Discord|Discord, voice and text chat
+vesktop|dev.vencord.Vesktop|Vesktop, Discord with better screen sharing on Wayland
+spotify|com.spotify.Client|Spotify, music
+obs|com.obsproject.Studio|OBS Studio, recording and streaming
+heroic|com.heroicgameslauncher.hgl|Heroic, Epic, GOG and Amazon games
+lutris|net.lutris.Lutris|Lutris, games from anywhere
+bottles|com.usebottles.bottles|Bottles, Windows apps in Wine
+prism|org.prismlauncher.PrismLauncher|Prism Launcher, Minecraft
+retroarch|org.libretro.RetroArch|RetroArch, emulators (bring your own games and BIOS files)
+obsidian|md.obsidian.Obsidian|Obsidian, notes
+flatseal|com.github.tchx84.Flatseal|Flatseal, Flatpak app permissions"
+
+command -v flatpak >/dev/null 2>&1 || die "flatpak isn't installed"
+
+app_id() { printf '%s\n' "$APPS" | awk -F'|' -v n="$1" '$1 == n { print $2 }'; }
+
+ensure_flathub() {
+    flatpak remotes --user --columns=name 2>/dev/null | grep -qx flathub && return 0
+    echo "Adding Flathub for your user..."
+    flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo || die "couldn't add Flathub"
+}
+
+installed_ids() { flatpak list --app --columns=application 2>/dev/null; }
+
+case "${1:-list}" in
+    list)
+        have="$(installed_ids)"
+        printf '%-10s %-10s %s\n' "Name" "Installed" "What"
+        while IFS='|' read -r name id what; do
+            mark=no
+            grep -qx "$id" <<<"$have" && mark=yes
+            printf '%-10s %-10s %s\n' "$name" "$mark" "$what"
+        done <<<"$APPS"
+        echo
+        echo "Install: saintctl apps install NAME...   Anything else: flatpak search NAME"
+        ;;
+    install|remove)
+        action="$1"; shift
+        [ $# -gt 0 ] || die "name at least one app (see: saintctl apps)"
+        ids=()
+        for name in "$@"; do
+            id="$(app_id "$name")"
+            [ -n "$id" ] || die "unknown app '$name' (see: saintctl apps)"
+            ids+=("$id")
+        done
+        if [ "$action" = install ]; then
+            ensure_flathub
+            flatpak install --user -y flathub "${ids[@]}" || die "install failed"
+            echo "Installed. They're in the launcher (Super+Space)."
+        else
+            flatpak uninstall --user -y "${ids[@]}" || die "remove failed"
+        fi
+        ;;
+    -h|--help|help) sed -n '3,11p' "$0" | sed 's/^# \{0,1\}//' ;;
+    *) sed -n '3,11p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+esac

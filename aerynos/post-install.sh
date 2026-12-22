@@ -19,8 +19,19 @@ base_version=$(. /usr/lib/os-release; echo "${VERSION_ID:-}")
 } > /etc/os-release.new
 mv /etc/os-release.new /etc/os-release
 
-#--- Our scripts lose their execute bit when copied from Windows.
-chmod 0755 /usr/bin/saintctl /usr/bin/saint-game /usr/libexec/saintos/saintctl-helper
+#--- SaintOS's tools come from the saintos-desktop package (modes are set there, and `saint` is its symlink).
+[ -x /usr/bin/saintctl ] || { echo "saintos-desktop is missing" >&2; exit 1; }
+
+#--- Default theme for new users: render Dark Angelic into /etc/skel, so Niri's include files exist at first login.
+/usr/libexec/saintos/cmd/theme set dark-angelic --home /etc/skel --no-reload
+
+#--- Hostname (aerynOS falls back to "aerynos" without one; the installer writes the user's choice).
+[ -s /etc/hostname ] || echo saintos > /etc/hostname
+
+#--- This image is the live session: `saintctl lock` checks this (the live user has no password to unlock with).
+# The installer must not copy it to the installed system.
+mkdir -p /etc/saintos
+touch /etc/saintos/live-session
 
 #--- Starship prompt for new users (before useradd, which copies /etc/skel).
 grep -q 'starship init bash' /etc/skel/.bashrc 2>/dev/null ||
@@ -31,6 +42,16 @@ groups="audio,adm,wheel,render,input,users,video"
 getent group gamemode >/dev/null && groups="${groups},gamemode"
 id live >/dev/null 2>&1 || useradd -c "Live User" -d /home/live -G "${groups}" -m -U -s /usr/bin/bash live
 passwd -d live
+install -d /home/live/.local/share/applications
+cat > /home/live/.local/share/applications/saint-install.desktop <<'DESKTOP'
+[Desktop Entry]
+Type=Application
+Name=Install SaintOS
+Comment=Put SaintOS on this computer's disk
+Icon=system-software-install
+Exec=alacritty --class saintos-installer -o window.dimensions.columns=100 -o window.dimensions.lines=32 -e sudo saint-install
+Categories=System;
+DESKTOP
 chown -R live:live /home/live
 chmod 0440 /etc/sudoers.d/live
 
@@ -43,7 +64,7 @@ enable_unit() {
     if systemctl enable "$1" 2>/dev/null; then echo "enabled $1"; else echo "WARNING: could not enable $1"; fi
 }
 for unit in greetd.service NetworkManager.service bluetooth.service power-profiles-daemon.service lactd.service \
-            switcheroo-control.service systemd-oomd.service; do
+            switcheroo-control.service systemd-oomd.service saintos-update-check.timer fwupd-refresh.timer; do
     enable_unit "$unit"
 done
 # Another display manager, or aerynOS's kmscon console on tty1, would fight greetd for the screen.

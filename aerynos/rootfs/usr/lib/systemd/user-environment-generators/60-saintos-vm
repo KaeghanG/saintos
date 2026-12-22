@@ -1,0 +1,7 @@
+#!/bin/sh
+# SaintOS: VirtualBox and VMware's virtual GPU (vmwgfx, vboxvideo) draw GTK4 windows black with GTK's
+# OpenGL renderer, so in those VMs GTK4 apps (the launcher, Files, the Tweak Center) use its software
+# renderer instead. Real GPUs are left alone.
+if [ -d /sys/module/vmwgfx ] || [ -d /sys/module/vboxvideo ]; then
+    echo "GSK_RENDERER=cairo"
+fi

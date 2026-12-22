@@ -1,4 +1,6 @@
-/* SaintOS: desert dusk palette. */
+/* SaintOS bar. The colors come from the current theme (saintctl theme), written to saintos-colors.css. */
+@import "saintos-colors.css";
+
 * {
     font-family: "JetBrains Mono", "Symbols Nerd Font", sans-serif;
     font-size: 13px;
@@ -6,40 +8,60 @@
 }
 
 window#waybar {
-    background: rgba(30, 20, 28, 0.85);
-    color: #f1dfc4;
+    background: @bar_bg;
+    color: @fg;
+    border-bottom: 1px solid alpha(@accent, 0.25);
 }
+
+tooltip {
+    background: @bg_alt;
+    border: 1px solid alpha(@accent, 0.5);
+    border-radius: 8px;
+}
+tooltip label { color: @fg; }
 
 #workspaces button {
     padding: 0 8px;
-    color: #b89f86;
+    color: @fg_dim;
     border-radius: 6px;
 }
-
+#workspaces button:hover { background: alpha(@accent, 0.15); }
 #workspaces button.active,
 #workspaces button.focused {
-    background: #e8a33d;
-    color: #1e141c;
+    background: @accent;
+    color: @bg;
 }
+#workspaces button.urgent { background: @urgent; color: @bg; }
 
 #clock {
     font-weight: bold;
-    color: #f6c177;
+    color: @accent_bright;
 }
+
+#window, #tray, #pulseaudio, #network, #bluetooth, #cpu, #memory, #battery,
+#custom-updates, #custom-nightlight, #custom-notifications {
+    padding: 0 8px;
+}
+
+#custom-updates { color: @accent_bright; }
+#custom-nightlight.on { color: @warn; }
+#custom-nightlight.off { color: @fg_dim; }
+#custom-notifications { color: @fg_dim; }
+#custom-notifications.notification,
+#custom-notifications.dnd-notification { color: @accent_bright; }
 
 #custom-saintos {
     padding: 0 10px;
     margin: 3px 4px 3px 0;
     border-radius: 8px;
-    color: #f4e6d4;
-    background: rgba(232, 163, 61, 0.18);
+    color: @fg;
+    background: alpha(@accent, 0.18);
 }
-#custom-saintos.gaming { color: #1e1520; background: #e8a33d; }
-#custom-saintos.battery { color: #8fbf7f; background: rgba(143, 191, 127, 0.15); }
+#custom-saintos.gaming { color: @bg; background: @accent; }
+#custom-saintos.battery { color: @ok; background: alpha(@ok, 0.15); }
 
-#window, #tray, #pulseaudio, #network, #cpu, #memory, #battery {
-    padding: 0 8px;
-}
-
-#battery.warning { color: #f6c177; }
-#battery.critical { color: #eb6f92; }
+#pulseaudio.muted { color: @fg_dim; }
+#network.disconnected { color: @urgent; }
+#battery.charging { color: @ok; }
+#battery.warning:not(.charging) { color: @warn; }
+#battery.critical:not(.charging) { color: @urgent; }

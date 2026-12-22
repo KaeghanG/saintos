@@ -1,0 +1,98 @@
+#!/bin/bash
+# summary: Remix SaintOS into your own ISO: add or remove packages, rename it, pick the default theme
+#
+# saintctl build [options]
+#   --dir DIR        where the SaintOS source lives (default ~/saintos-remix; downloaded from GitHub if missing)
+#   --add PKG...     add packages to the image (names from: moss search NAME)
+#   --remove PKG...  leave packages out
+#   --name NAME      call it something else (shows in the boot menu, os-release, the ISO file name)
+#   --theme ID       default theme for new users (saintctl theme list)
+#   --dry-run        only change the files, don't build
+# The ISO ends up in DIR/aerynos/out/. A build needs about 25 GB free, the internet, and 15-40 minutes.
+# Your changes stay in DIR, so the next `saintctl build` starts from them; `git -C DIR diff` shows them.
+set -uo pipefail
+. /usr/libexec/saintos/lib.sh
+
+REPO_URL="https://github.com/KaeghanG/saintos"
+DIR="$HOME/saintos-remix"
+ADD=() REMOVE=() NAME="" THEME="" DRY=0
+
+mode=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --dir) DIR="${2:?--dir needs a folder}"; shift 2; mode="" ;;
+        --add) mode=add; shift ;;
+        --remove) mode=remove; shift ;;
+        --name) NAME="${2:?--name needs a name}"; shift 2; mode="" ;;
+        --theme) THEME="${2:?--theme needs a theme ID}"; shift 2; mode="" ;;
+        --dry-run) DRY=1; shift; mode="" ;;
+        -h|--help|help) sed -n '3,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -*) die "unknown option $1 (see: saintctl build --help)" ;;
+        *)
+            case "$mode" in
+                add) ADD+=("$1") ;;
+                remove) REMOVE+=("$1") ;;
+                *) die "unexpected '$1' (see: saintctl build --help)" ;;
+            esac
+            shift ;;
+    esac
+done
+
+valid_pkg() { [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*(\([A-Za-z0-9._+-]+\))?$ ]]; }
+
+# 1. The source.
+if [ ! -d "$DIR/aerynos" ]; then
+    command -v git >/dev/null 2>&1 || die "git isn't installed (sudo moss pkg add git)"
+    echo "Downloading the SaintOS source to $DIR ..."
+    git clone --depth 1 "$REPO_URL" "$DIR" || die "download failed"
+fi
+W="$DIR/aerynos"
+[ -f "$W/build-iso.sh" ] && [ -f "$W/pkglist" ] || die "$DIR doesn't look like the SaintOS source"
+
+# 2. Changes.
+for p in "${ADD[@]}"; do
+    valid_pkg "$p" || die "'$p' isn't a package name"
+    if grep -qxF "$p" "$W/pkglist"; then echo "Already in the image: $p"
+    else printf '%s\n' "$p" >> "$W/pkglist"; echo "Added: $p"; fi
+done
+for p in "${REMOVE[@]}"; do
+    valid_pkg "$p" || die "'$p' isn't a package name"
+    if grep -qxF "$p" "$W/pkglist"; then
+        grep -vxF "$p" "$W/pkglist" > "$W/pkglist.tmp" && mv "$W/pkglist.tmp" "$W/pkglist"
+        echo "Removed: $p"
+    else
+        echo "Not in the package list: $p (it may come in as another package's dependency)"
+    fi
+done
+if [ -n "$NAME" ]; then
+    [[ "$NAME" =~ ^[A-Za-z][A-Za-z0-9\ ._-]{0,30}$ ]] || die "name: letters, digits, spaces, . _ - (up to 31 characters)"
+    id="$(printf '%s' "$NAME" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9\n' '-' | sed 's/-\{2,\}/-/g; s/^-//; s/-$//')"
+    label="$(printf '%s' "$NAME" | tr '[:lower:]' '[:upper:]' | tr -cd 'A-Z0-9' | cut -c1-28)LIVE"
+    sed -i -e "s|^NAME=.*|NAME=\"$NAME\"|" -e "s|^ID=.*|ID=\"$id\"|" -e "s|^ISO_LABEL=.*|ISO_LABEL=\"$label\"|" "$W/branding.conf"
+    echo "Name: $NAME (id $id, ISO label $label)"
+fi
+if [ -n "$THEME" ]; then
+    [[ "$THEME" =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "theme IDs are lowercase, like dark-angelic"
+    [ -f "$W/rootfs/usr/share/saintos/themes/$THEME/theme.conf" ] || die "no theme '$THEME' in the source (themes: $(ls "$W/rootfs/usr/share/saintos/themes" | tr '\n' ' '))"
+    sed -i "s|cmd/theme set [a-z0-9-]* --home /etc/skel|cmd/theme set $THEME --home /etc/skel|" "$W/post-install.sh"
+    echo "Default theme: $THEME"
+fi
+
+[ "$DRY" = 1 ] && { echo "Dry run: files changed, nothing built."; exit 0; }
+
+# 3. Can this machine build it?
+missing=()
+for b in fallocate mkfs.vfat mksquashfs moss mount systemd-nspawn xorriso findmnt flock fsck.vfat gawk; do
+    command -v "$b" >/dev/null 2>&1 || missing+=("$b")
+done
+if [ ${#missing[@]} -gt 0 ]; then
+    echo "Missing tools: ${missing[*]}"
+    echo "Install them with: sudo moss pkg add squashfs-tools xorriso dosfstools util-linux gawk"
+    exit 1
+fi
+free_gb=$(( $(df -Pk "$W" | awk 'NR == 2 { print $4 }') / 1024 / 1024 ))
+[ "$free_gb" -ge 25 ] || die "only ${free_gb} GB free under $W; a build needs about 25 GB"
+
+# 4. Build.
+echo "Building. This takes a while; the ISO goes to $W/out/."
+cd "$W" && sudo ./build-iso.sh -y -c zstd3 -r unstable

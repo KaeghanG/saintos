@@ -181,11 +181,32 @@ build() {
         --root-index "channel=main,version=stream/${CHANNEL}" \
         --comment "aerynOS ${CHANNEL}" || die_and_cleanup "Adding moss repo failed!"
 
-    # Package list (only pkglist, no base overlays)
+    # SaintOS's own files (rootfs/usr) as a moss package in a local repository, so moss keeps them through
+    # updates. The image carries the repository at /var/lib/saintos/repo. During the build moss reads it from
+    # the host path; afterwards the repo entry is pointed at the path inside the installed system.
+    echo ">>> Build the saintos-desktop package ..."
+    STONE_CACHE="${CACHE}" "${WORK}/package/build-package.sh" || die_and_cleanup "Building saintos-desktop failed!"
+    install -d -m 0755 "${AFSDIR}/var/lib/saintos/repo"
+    cp "${WORK}/out/repo/"*.stone "${WORK}/out/repo/stone.index" "${AFSDIR}/var/lib/saintos/repo/"
+    "${MOSS[@]}" repo add saintos "file://${AFSDIR}/var/lib/saintos/repo/stone.index" --priority 10 \
+        --comment "SaintOS (local)" || die_and_cleanup "Adding the SaintOS repo failed!"
+
+    # Package list (only pkglist, no base overlays), plus SaintOS's own package
     readarray -t PACKAGES < <(read_pkglist "${WORK}/pkglist")
+    PACKAGES+=(saintos-desktop)
+    # The boot splash goes into every initrd (the dracut trigger's and the live one), so pick it before
+    # anything is installed; the /etc overlay only comes at the end.
+    mkdir -p "${AFSDIR}/etc/plymouth"
+    cp "${WORK}/rootfs/etc/plymouth/plymouthd.conf" "${AFSDIR}/etc/plymouth/plymouthd.conf"
+
     echo ">>> Installing ${#PACKAGES[@]} packages to ${AFSDIR}/ ..."
     du -csx -BM "${TMPFS}"
     time "${MOSS[@]}" pkg add -y "${PACKAGES[@]}" || die_and_cleanup "Installing packages failed!"
+    # Point the SaintOS repo at its path inside the image (it was the host path for the build).
+    sed -i "s|file://${AFSDIR}/var/lib/saintos/repo/|file:///var/lib/saintos/repo/|" \
+        "${AFSDIR}"/etc/moss/repo.d/saintos.kdl || die_and_cleanup "Fixing the SaintOS repo path failed!"
+    grep -q 'file:///var/lib/saintos/repo/stone.index' "${AFSDIR}"/etc/moss/repo.d/saintos.kdl \
+        || die_and_cleanup "SaintOS repo entry has an unexpected format: $(cat "${AFSDIR}"/etc/moss/repo.d/saintos.kdl)"
     du -csx -BM "${TMPFS}"
 
     # Basic systemd environment
@@ -262,17 +283,27 @@ EOF
 
     # --- State rollback / prune ---
     echo ">>> Roll back and prune moss state ..."
-    time "${MOSS[@]}" state activate 1 -y || die_and_cleanup "Failed to activate initial state!"
-    time "${MOSS[@]}" state remove 2 -y || die_and_cleanup "Failed to prune moss state!"
+    # Only when the initrd step added packages (dracut itself is in the image already).
+    active_state="$("${MOSS[@]}" state get-active 2>/dev/null | tr -dc '0-9')"
+    if [[ -n "${active_state}" && "${active_state}" != 1 ]]; then
+        time "${MOSS[@]}" state activate 1 -y || die_and_cleanup "Failed to activate initial state!"
+        time "${MOSS[@]}" state remove "${active_state}" -y || die_and_cleanup "Failed to prune moss state!"
+    fi
+    # Installed systems boot the kernel package's own initrd (/usr/lib/kernel/<version>/*.initrd, via blsforme).
+    ls "${AFSDIR}"/usr/lib/kernel/*/*.initrd >/dev/null 2>&1 || echo ">>> WARNING: no initrd in /usr/lib/kernel/<version>: installed systems won't boot"
 
     # Remove downloaded stones
     rm -rf "${AFSDIR}"/.moss/cache/downloads/*
 
-    # Copy the rootfs overlay. This runs after the moss state rollback: activating a state rebuilds /usr
-    # from package data, so anything copied into /usr earlier would vanish. --remove-destination stops
-    # cp from writing through a moss hardlink into the content store.
+    # Copy the rootfs overlay, except usr/ (that is the saintos-desktop package now). This runs after the
+    # moss state rollback, which rewrites /usr. --remove-destination stops cp from writing through a moss
+    # hardlink into the content store.
     echo ">>> Apply rootfs overlay ..."
-    cp -dR --remove-destination --preserve=mode,timestamps "${WORK}/rootfs/." "${AFSDIR}/"
+    for top in "${WORK}"/rootfs/* "${WORK}"/rootfs/.[!.]*; do
+        [ -e "${top}" ] || continue
+        [ "$(basename "${top}")" = usr ] && continue
+        cp -dR --remove-destination --preserve=mode,timestamps "${top}" "${AFSDIR}/"
+    done
 
     # Make only the paths that came from the overlay root-owned (never chown -R a system tree:
     # chown clears setuid bits, which would break sudo and passwd). home/ keeps its owner.
@@ -285,7 +316,7 @@ EOF
         if [[ -d "${dest}" && ! -L "${dest}" ]]; then
             chmod 0755 "${dest}"
         fi
-    done < <(cd "${WORK}/rootfs" && find . -mindepth 1 -print0)
+    done < <(cd "${WORK}/rootfs" && find . -mindepth 1 -path ./usr -prune -o -print0)
 
     # Run post-install script inside the image root. It is bind-mounted read-only rather than copied:
     # systemd-nspawn gives the container a fresh /tmp, and nothing has to be cleaned out of the image.

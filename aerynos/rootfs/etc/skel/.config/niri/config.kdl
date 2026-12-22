@@ -36,7 +36,9 @@ input {
     touchpad {
         // off
         tap
-        // dwt
+        // SaintOS: ignore the touchpad while typing. Gestures are built in: three fingers up or down switch
+        // workspaces, three fingers sideways scroll the view, four fingers up or down open the overview.
+        dwt
         // dwtp
         // drag false
         // drag-lock
@@ -171,15 +173,8 @@ layout {
         // - RGB hex: "#rgb", "#rgba", "#rrggbb", "#rrggbbaa"
         // - CSS-like notation: "rgb(255, 127, 0)", rgba(), hsl() and a few others.
 
-        // Color of the ring on the active monitor.
-        // SaintOS: desert-sunset accent.
-        active-color "#e8a33d"
-
-        // Color of the ring on inactive monitors.
-        //
-        // The focus ring only draws around the active window, so the only place
-        // where you can see its inactive-color is on other monitors.
-        inactive-color "#505050"
+        // SaintOS: the colors come from the current theme (saintctl theme), through the
+        // include at the end of this file. Set active-color here after that include to override.
 
         // You can also use gradients. They take precedence over solid colors.
         // Gradients are rendered the same as CSS linear-gradient(angle, from, to).
@@ -204,11 +199,7 @@ layout {
         off
 
         width 4
-        active-color "#ffc87f"
-        inactive-color "#505050"
-
-        // Color of the border around windows that request your attention.
-        urgent-color "#9b0000"
+        // SaintOS: colors come from the current theme (saintctl theme).
 
         // Gradients can use a few different interpolation color spaces.
         // For example, this is a pastel rainbow gradient via in="oklch longer hue".
@@ -251,8 +242,7 @@ layout {
         // Offset moves the shadow relative to the window.
         offset x=0 y=5
 
-        // You can also change the shadow color and opacity.
-        color "#0007"
+        // SaintOS: the shadow color comes from the current theme (saintctl theme).
     }
 
     // Struts shrink the area occupied by windows, similarly to layer-shell panels.
@@ -274,11 +264,20 @@ layout {
 // See the binds section below for more spawn examples.
 
 // This line starts waybar, a commonly used bar for Wayland compositors.
+spawn-at-startup "/usr/libexec/saintos/session-setup" // per-machine fixes (VM graphics)
+spawn-at-startup "saintctl" "lock" "--at-login"      // locked desktop at boot, if the installer set that up
 spawn-at-startup "waybar"
-// SaintOS: notifications and wallpaper. (The polkit agent and gnome-keyring
-// start through XDG autostart, which niri-session runs.)
-spawn-at-startup "mako"
-spawn-at-startup "swaybg" "-m" "fill" "-i" "/usr/share/wallpapers/saintos/default.png"
+// SaintOS: the rest of the desktop. (The polkit agent and gnome-keyring start through XDG
+// autostart, which niri-session runs.)
+spawn-at-startup "saintctl" "theme" "wallpaper"       // wallpaper of the current theme
+// Notifications (swaync) start as a systemd user service with the graphical session: no spawn here,
+// a second copy would make the service fail with "already running".
+spawn-at-startup "elephant"                           // data for the launcher: apps, clipboard, emoji...
+spawn-at-startup "walker" "--gapplication-service"    // launcher, kept running so it opens instantly
+spawn-at-startup "wl-clip-persist" "--clipboard" "regular"   // keep copied text after its app closes
+spawn-at-startup "hypridle"                           // dim, lock and screen off when idle
+spawn-at-startup "saintctl" "nightlight" "start"      // night light, if you switched it on
+spawn-at-startup "saintctl" "vrr" "sync"              // VRR for games on monitors that support it
 
 // To run a shell command (with variables, pipes, etc.), use spawn-sh-at-startup:
 // spawn-sh-at-startup "qs -c ~/source/qs/MyAwesomeShell"
@@ -336,6 +335,45 @@ window-rule {
     // - Flatpak Firefox (app-id is "org.mozilla.firefox")
     match app-id=r#"firefox$"# title="^Picture-in-Picture$"
     open-floating true
+    // SaintOS: a small player in the bottom-right corner.
+    default-column-width { fixed 480; }
+    default-window-height { fixed 270; }
+    default-floating-position x=24 y=24 relative-to="bottom-right"
+}
+
+// SaintOS: rounded corners for all windows.
+window-rule {
+    geometry-corner-radius 12
+    clip-to-geometry true
+}
+
+// SaintOS: games. Steam games (steam_app_<id>) and gamescope switch on VRR on monitors set up for it
+// (saintctl vrr), and get no rounded corners (cheaper to draw, and direct scanout when fullscreen).
+window-rule {
+    match app-id=r#"^steam_app_\d+$"#
+    match app-id=r#"^gamescope$"#
+    variable-refresh-rate true
+    geometry-corner-radius 0
+    clip-to-geometry false
+}
+
+// SaintOS: Steam's small windows float instead of taking a whole column.
+window-rule {
+    match app-id="steam" title=r#"^(Friends List|Steam Settings|Properties|Screenshot Manager|Add Non-Steam Game|Steam - News)"#
+    match app-id="steam" title=r#"^notificationtoasts"#
+    open-floating true
+}
+
+// SaintOS: dialogs, file pickers and quick settings float in the middle.
+window-rule {
+    match app-id=r#"^saintos-(float|installer)$"#
+    match app-id=r#"^org\.pulseaudio\.pavucontrol$"#
+    match app-id=r#"^nm-connection-editor$"#
+    match app-id=r#"^xdg-desktop-portal-gnome$"#
+    match title=r#"^(Open File|Save File|Open Folder|Select a File)"#
+    open-floating true
+    default-column-width { fixed 900; }
+    default-window-height { fixed 600; }
 }
 
 // Example: block out two password managers from screen capture.
@@ -350,11 +388,6 @@ window-rule {
     // block-out-from "screencast"
 }
 
-// SaintOS: rounded corners for all windows.
-window-rule {
-    geometry-corner-radius 12
-    clip-to-geometry true
-}
 
 binds {
     // Keys consist of modifiers separated by + signs, followed by an XKB key name
@@ -373,16 +406,22 @@ binds {
 
     // Suggested binds for running programs: terminal, app launcher, screen locker.
     Mod+T hotkey-overlay-title="Open a Terminal: alacritty" { spawn "alacritty"; }
-    Mod+D hotkey-overlay-title="Run an Application: fuzzel" { spawn "fuzzel"; }
-    Super+Alt+L hotkey-overlay-title="Lock the Screen: swaylock" { spawn "swaylock"; }
+    Mod+D hotkey-overlay-title="Run an Application: walker" { spawn "walker"; }
+    Super+Alt+L hotkey-overlay-title="Lock the Screen" { spawn "saintctl" "lock"; }
 
     // SaintOS: Omarchy-style keys for people switching over.
     Mod+Return hotkey-overlay-title="Open a Terminal: alacritty" { spawn "alacritty"; }
-    Mod+Space hotkey-overlay-title="Run an Application: fuzzel" { spawn "fuzzel"; }
+    Mod+Space hotkey-overlay-title="Run an Application: walker" { spawn "walker"; }
     Mod+B hotkey-overlay-title="Open the Browser: Firefox" { spawn "firefox"; }
-    Mod+E hotkey-overlay-title="Open Files: yazi" { spawn "alacritty" "-e" "yazi"; }
+    Mod+E hotkey-overlay-title="Open Files" { spawn "nautilus" "--new-window"; }
+    Mod+Alt+E hotkey-overlay-title="Open Files in the Terminal: yazi" { spawn "alacritty" "-e" "yazi"; }
+    Mod+Ctrl+V hotkey-overlay-title="Clipboard History" { spawn "walker" "--provider" "clipboard"; }
+    Mod+Ctrl+E hotkey-overlay-title="Emoji and Symbols" { spawn "walker" "--provider" "symbols"; }
+    Mod+Ctrl+T hotkey-overlay-title="Change the Theme" { spawn "saintctl" "theme" "menu"; }
+    Mod+N hotkey-overlay-title="Notifications" { spawn "swaync-client" "--toggle-panel" "--skip-wait"; }
+    Mod+Ctrl+N hotkey-overlay-title="Night Light On/Off" { spawn "saintctl" "nightlight" "toggle"; }
     Mod+G hotkey-overlay-title="Open Steam" { spawn "steam"; }
-    Mod+P hotkey-overlay-title="SaintOS menu: modes and schedulers" { spawn "saintctl" "menu"; }
+    Mod+P hotkey-overlay-title="SaintOS menu: modes, theme, tweaks, updates" { spawn "saintctl" "menu"; }
 
     // Use spawn-sh to run a shell command. Do this if you need pipes, multiple commands, etc.
     // Note: the entire command goes as a single argument. It's passed verbatim to `sh -c`.
@@ -648,3 +687,8 @@ binds {
     // moving the mouse or pressing any other key.
     Mod+Shift+P { power-off-monitors; }
 }
+
+// SaintOS: theme colors and per-monitor VRR, rewritten by `saintctl theme` and `saintctl vrr`.
+// They come last so the theme wins over the defaults above; put your own overrides after these lines.
+include "saintos-theme.kdl"
+include "saintos-outputs.kdl"

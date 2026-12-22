@@ -7,6 +7,8 @@
 #   sched-off                     stop sched_ext now (kernel default scheduler), until reboot
 #   sched-save <sched> <preset>   make it the boot default and switch now
 #   sched-save-off                boot without sched_ext and stop it now
+#   focus-on                      game focus mode: background services get less CPU and disk time, update checks wait
+#   focus-off                     back to normal
 
 set -euo pipefail
 PATH=/usr/sbin:/usr/bin
@@ -117,10 +119,32 @@ write_config() {
     mv -f "${CONFIG}.tmp" "${CONFIG}"
 }
 
+# Game focus mode. Runtime-only (lost at reboot, which is what we want). system.slice holds the system services;
+# the game runs in user.slice. Default weights are 100: the game's side gets 4x the CPU and 4x the disk time
+# when both want it, and nothing changes when the background is idle.
+FOCUS_FLAG=/run/saintos/focus
+focus_on() {
+    mkdir -p /run/saintos
+    : > "${FOCUS_FLAG}"
+    systemctl set-property --runtime system.slice CPUWeight=25 IOWeight=25 >/dev/null 2>&1 || true
+    # Don't start an update check mid-game; one already running is left to finish at idle priority.
+    systemctl stop saintos-update-check.timer >/dev/null 2>&1 || true
+}
+focus_off() {
+    rm -f "${FOCUS_FLAG}"
+    systemctl set-property --runtime system.slice CPUWeight= IOWeight= >/dev/null 2>&1 || true
+    # Only restart the timer where it is enabled (never on the live session).
+    if systemctl -q is-enabled saintos-update-check.timer 2>/dev/null; then
+        systemctl start saintos-update-check.timer >/dev/null 2>&1 || true
+    fi
+}
+
 case "${1:-}" in
     sched-run)      check_args "${2:-}" "${3:-}"; run_sched "${2}" "${3}" ;;
     sched-off)      [ -e /sys/kernel/sched_ext/state ] || die "this kernel has no sched_ext"; stop_sched ;;
     sched-save)     check_args "${2:-}" "${3:-}"; write_config "${2}" "${3}"; run_sched "${2}" "${3}" ;;
     sched-save-off) write_config; stop_sched ;;
-    *) die "usage: saintctl-helper sched-run|sched-save <sched> <preset> | sched-off | sched-save-off" ;;
+    focus-on)       focus_on ;;
+    focus-off)      focus_off ;;
+    *) die "usage: saintctl-helper sched-run|sched-save <sched> <preset> | sched-off | sched-save-off | focus-on | focus-off" ;;
 esac

@@ -1,0 +1,39 @@
+# Recipe for the saintos-desktop moss package: SaintOS's own tools, themes and system units (everything in
+# rootfs/usr). build-package.sh fills in @VERSION@, @RELEASE@, @SOURCE@ and @SHA256@.
+#
+# Why a package: activating a moss state rebuilds /usr from packages, so loose files there would vanish at the
+# first `saintctl update`. As a package, moss keeps and updates them like everything else.
+name        : saintos-desktop
+version     : "@VERSION@"
+release     : @RELEASE@
+homepage    : https://github.com/KaeghanG/saintos
+upstreams   :
+    - @SOURCE@ : @SHA256@
+summary     : SaintOS tools, themes and defaults
+description : |
+    saintctl and its commands (modes, schedulers, themes, updates, rollback, Proton manager, ProtonDB lookup,
+    Steam launch options), saint-game, the SaintOS themes and wallpapers, and the update-check timer.
+license     : LicenseRef-SaintOS
+rundeps     :
+    - binary(bash)
+    - binary(jq)
+    - binary(python3)
+    - binary(pkill)
+    - binary(sed)
+    - binary(awk)
+    - binary(notify-send)
+    - binary(swaybg)
+install     : |
+    # The source is saintos-desktop-VERSION/usr/...; boulder may or may not strip the top folder.
+    src="$(find . -maxdepth 2 -type d -name usr | head -n 1)"
+    test -n "$src"
+    mkdir -p %(installroot)/usr
+    cp -a "$src"/. %(installroot)/usr/
+    # Windows checkouts lose execute bits.
+    find %(installroot)/usr/bin -maxdepth 1 -type f -exec chmod 0755 {} +
+    chmod 0755 %(installroot)/usr/libexec/saintos/saintctl-helper %(installroot)/usr/libexec/saintos/update-check %(installroot)/usr/libexec/saintos/session-setup
+    chmod 0755 %(installroot)/usr/lib/systemd/user-environment-generators/*
+    chmod 0755 %(installroot)/usr/libexec/saintos/cmd/*
+    find %(installroot)/usr/share -type f -exec chmod 0644 {} +
+    chmod 0644 %(installroot)/usr/lib/kernel/initrd.d/60-saintos-theme.initrd
+    ln -sf saintctl %(installroot)/usr/bin/saint

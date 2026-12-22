@@ -1,0 +1,244 @@
+#!/bin/bash
+# summary: Switch the desktop theme: Dark Angelic, Angelic, Dusk or your own
+#
+# saintctl theme list                       themes, * marks the current one
+# saintctl theme current                    the current theme's ID
+# saintctl theme set ID [--home DIR] [--no-reload]
+# saintctl theme apply [--home DIR] [--no-reload]   re-render the current theme (after editing a theme or template)
+# saintctl theme menu                       pick a theme from a menu
+# saintctl theme wallpaper                  start the wallpaper (Niri runs this at login)
+#
+# A theme is a folder with theme.conf (colors and names) and its wallpaper, in /usr/share/saintos/themes or
+# ~/.local/share/saintos/themes (yours win). The templates in /usr/share/saintos/templates turn it into config
+# files that Niri, Waybar, swaync, walker, Alacritty, hyprlock, MangoHud, btop, fastfetch and GTK read.
+set -euo pipefail
+. /usr/libexec/saintos/lib.sh
+
+SYS_THEMES=/usr/share/saintos/themes
+TEMPLATES=/usr/share/saintos/templates
+DEFAULT_THEME=dark-angelic
+HOME_DIR="$HOME"
+RELOAD=1
+
+user_themes() { printf '%s\n' "${XDG_DATA_HOME:-$HOME_DIR/.local/share}/saintos/themes"; }
+
+theme_dir() {
+    local d
+    for d in "$(user_themes)/$1" "$SYS_THEMES/$1"; do
+        if [ -f "$d/theme.conf" ]; then
+            printf '%s\n' "$d"
+            return 0
+        fi
+    done
+    return 1
+}
+
+theme_ids() {
+    local d
+    for d in "$(user_themes)"/*/ "$SYS_THEMES"/*/; do
+        [ -f "${d}theme.conf" ] && basename "$d"
+    done | sort -u
+}
+
+current_id() {
+    local id
+    id="$(cat "$HOME_DIR/.config/saintos/theme" 2>/dev/null || true)"
+    if [ -n "$id" ] && theme_dir "$id" >/dev/null; then
+        printf '%s\n' "$id"
+    else
+        printf '%s\n' "$DEFAULT_THEME"
+    fi
+}
+
+# theme_value DIR KEY: one value from a theme.conf, quotes removed.
+theme_value() {
+    sed -n "s/^$2=//p" "$1/theme.conf" | tail -n 1 | sed 's/^"\(.*\)"$/\1/'
+}
+
+declare -A V=()
+
+load_theme() {
+    local dir="$1" id="$2" k v r g b
+    V=()
+    while IFS='=' read -r k v; do
+        v="${v%\"}"
+        v="${v#\"}"
+        V[$k]="$v"
+    done < <(grep -E '^[A-Z][A-Z0-9_]*=' "$dir/theme.conf")
+    for k in "${!V[@]}"; do
+        if [[ "${V[$k]}" =~ ^#([0-9a-fA-F]{2})([0-9a-fA-F]{2})([0-9a-fA-F]{2})$ ]]; then
+            r=$((16#${BASH_REMATCH[1]})); g=$((16#${BASH_REMATCH[2]})); b=$((16#${BASH_REMATCH[3]}))
+            V[${k}_HEX]="${V[$k]#\#}"
+            V[${k}_RGB]="$r, $g, $b"
+            V[${k}_ANSI]="38;2;$r;$g;$b"
+        fi
+    done
+    V[THEME_ID]="$id"
+    V[WALLPAPER_PATH]="$dir/${V[WALLPAPER]:-wallpaper.jpg}"
+    if [ "${V[MODE]:-dark}" = light ]; then
+        V[EMBLEM_PATH]=/usr/share/saintos/emblem/angelic.png
+    else
+        V[EMBLEM_PATH]=/usr/share/saintos/emblem/dark-angelic.png
+    fi
+    for k in BG FG ACCENT SECOND URGENT; do
+        [ -n "${V[$k]:-}" ] || die "theme $id has no $k color"
+    done
+}
+
+SED_SCRIPT=""
+make_sed_script() {
+    local k v
+    SED_SCRIPT="$(mktemp)"
+    for k in "${!V[@]}"; do
+        v="${V[$k]//\\/\\\\}"
+        v="${v//&/\\&}"
+        v="${v//|/\\|}"
+        printf 's|@%s@|%s|g\n' "$k" "$v" >> "$SED_SCRIPT"
+    done
+}
+
+# render TEMPLATE DEST: fill one template; refuse to leave unknown placeholders behind.
+render() {
+    local tmpl="$TEMPLATES/$1" dest="$2" tmp
+    mkdir -p "$(dirname "$dest")"
+    tmp="$(mktemp "$dest.XXXXXX")"
+    sed -f "$SED_SCRIPT" "$tmpl" > "$tmp"
+    if grep -qE '@[A-Z][A-Z0-9_]*@' "$tmp"; then
+        note "Warning: $1 uses placeholders theme ${V[THEME_ID]} doesn't set: $(grep -oE '@[A-Z][A-Z0-9_]*@' "$tmp" | sort -u | tr '\n' ' ')"
+    fi
+    chmod 0644 "$tmp"
+    mv -f "$tmp" "$dest"
+}
+
+# MangoHud has no include: its colors live between two marker lines in MangoHud.conf.
+render_mangohud() {
+    local conf="$HOME_DIR/.config/MangoHud/MangoHud.conf" block tmp
+    [ -f "$conf" ] || return 0
+    block="$(sed -f "$SED_SCRIPT" "$TEMPLATES/mangohud.conf")"
+    tmp="$(mktemp "$conf.XXXXXX")"
+    awk -v block="$block" '
+        /^# >>> saintos theme/ { print; print block; skip = 1; done = 1; next }
+        /^# <<< saintos theme/ { skip = 0 }
+        !skip { print }
+        END { if (!done) { print "# >>> saintos theme (written by saintctl theme)"; print block; print "# <<< saintos theme" } }
+    ' "$conf" > "$tmp"
+    chmod 0644 "$tmp"
+    mv -f "$tmp" "$conf"
+}
+
+# gtk.css belongs to the user: only write it when it is missing or one we wrote.
+render_gtk() {
+    local dir dest
+    for dir in gtk-3.0 gtk-4.0; do
+        dest="$HOME_DIR/.config/$dir/gtk.css"
+        if [ ! -e "$dest" ] || head -n 1 "$dest" | grep -q 'saintctl theme'; then
+            render gtk.css "$dest"
+        else
+            note "Kept your own $dest (no SaintOS accent there)."
+        fi
+    done
+}
+
+write_theme() {
+    local id="$1" dir c="$HOME_DIR/.config"
+    dir="$(theme_dir "$id")" || die "no theme '$id' (see: saintctl theme list)"
+    load_theme "$dir" "$id"
+    make_sed_script
+    trap 'rm -f "$SED_SCRIPT"' EXIT
+
+    render niri.kdl "$c/niri/saintos-theme.kdl"
+    render colors.css "$c/waybar/saintos-colors.css"
+    render colors.css "$c/swaync/saintos-colors.css"
+    render colors.css "$c/walker/themes/saintos/saintos-colors.css"
+    render alacritty.toml "$c/alacritty/saintos-theme.toml"
+    render hyprlock.conf "$c/hypr/saintos-theme.conf"
+    render btop.theme "$c/btop/themes/saintos.theme"
+    render fastfetch.jsonc "$c/fastfetch/config.jsonc"
+    render fuzzel.ini "$c/fuzzel/saintos-colors.ini"
+    render_mangohud
+    render_gtk
+
+    mkdir -p "$c/saintos"
+    printf '%s\n' "$id" > "$c/saintos/theme"
+    ln -sfn "${V[WALLPAPER_PATH]}" "$c/saintos/wallpaper"
+}
+
+start_wallpaper() {
+    local wp="$HOME_DIR/.config/saintos/wallpaper"
+    [ -e "$wp" ] || wp="$SYS_THEMES/$DEFAULT_THEME/wallpaper.jpg"
+    pkill -x -u "$(id -u)" swaybg 2>/dev/null || true
+    setsid -f swaybg -m fill -i "$(readlink -f "$wp")" >/dev/null 2>&1
+}
+
+reload_desktop() {
+    [ -n "${WAYLAND_DISPLAY:-}" ] || return 0
+    local scheme=prefer-dark
+    [ "${V[MODE]:-dark}" = light ] && scheme=prefer-light
+    if command -v gsettings >/dev/null 2>&1; then
+        gsettings set org.gnome.desktop.interface color-scheme "$scheme" 2>/dev/null || true
+        gsettings set org.gnome.desktop.interface gtk-theme "${V[GTK_THEME]:-adw-gtk3-dark}" 2>/dev/null || true
+        gsettings set org.gnome.desktop.interface icon-theme "${V[ICON_THEME]:-Papirus-Dark}" 2>/dev/null || true
+        gsettings set org.gnome.desktop.interface cursor-theme "${V[CURSOR_THEME]:-Adwaita}" 2>/dev/null || true
+        gsettings set org.gnome.desktop.interface cursor-size "${V[CURSOR_SIZE]:-24}" 2>/dev/null || true
+        [ -n "${V[GNOME_ACCENT]:-}" ] && gsettings set org.gnome.desktop.interface accent-color "${V[GNOME_ACCENT]}" 2>/dev/null || true
+    fi
+    pkill -USR2 -x -u "$(id -u)" waybar 2>/dev/null || true
+    command -v swaync-client >/dev/null 2>&1 && swaync-client --reload-css >/dev/null 2>&1 || true
+    if pgrep -x -u "$(id -u)" walker >/dev/null 2>&1; then
+        pkill -x -u "$(id -u)" walker 2>/dev/null || true
+        setsid -f walker --gapplication-service >/dev/null 2>&1 || true
+    fi
+    start_wallpaper
+    saint_notify "Theme: ${V[THEME_NAME]:-${V[THEME_ID]}}" "Some apps pick it up when you reopen them."
+}
+
+parse_opts() {
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --home) HOME_DIR="${2:?--home needs a folder}"; shift 2 ;;
+            --no-reload) RELOAD=0; shift ;;
+            *) die "unknown option $1" ;;
+        esac
+    done
+}
+
+usage() {
+    sed -n '3,9p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+cmd="${1:-list}"
+shift || true
+case "$cmd" in
+    list)
+        cur="$(current_id)"
+        while read -r id; do
+            mark=" "
+            [ "$id" = "$cur" ] && mark="*"
+            printf '%s %-16s %s\n' "$mark" "$id" "$(theme_value "$(theme_dir "$id")" THEME_NAME)"
+        done < <(theme_ids)
+        ;;
+    current) current_id ;;
+    set)
+        [ $# -ge 1 ] || die "usage: saintctl theme set ID"
+        id="$1"; shift
+        parse_opts "$@"
+        write_theme "$id"
+        [ "$RELOAD" = 1 ] && reload_desktop
+        printf 'Theme: %s\n' "${V[THEME_NAME]:-$id}"
+        ;;
+    apply)
+        parse_opts "$@"
+        write_theme "$(current_id)"
+        [ "$RELOAD" = 1 ] && reload_desktop
+        printf 'Theme: %s\n' "${V[THEME_NAME]}"
+        ;;
+    menu)
+        choice="$(while read -r id; do printf '%s  (%s)\n' "$(theme_value "$(theme_dir "$id")" THEME_NAME)" "$id"; done < <(theme_ids) | saint_dmenu "Theme")"
+        [ -n "$choice" ] || exit 0
+        id="${choice##*(}"; id="${id%)}"
+        exec "$0" set "$id"
+        ;;
+    wallpaper) start_wallpaper ;;
+    -h|--help|help) usage ;;
+    *) usage >&2; exit 2 ;;
+esac

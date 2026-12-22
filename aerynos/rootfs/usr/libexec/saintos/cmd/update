@@ -1,0 +1,77 @@
+#!/bin/bash
+# summary: Update everything: system packages, Flatpak apps and firmware
+#
+# saintctl update [--yes] [--no-flatpak] [--no-firmware]
+#   1. system packages with moss (a new system state: `saintctl rollback` goes back if something breaks)
+#   2. Flatpak apps
+#   3. firmware from LVFS (fwupd): BIOS, SSD, docks, mice... only installed when you say yes
+#   --yes answers yes to moss and Flatpak, not to firmware.
+set -uo pipefail
+. /usr/libexec/saintos/lib.sh
+
+YES=0 FLATPAK=1 FIRMWARE=1
+for arg in "$@"; do
+    case "$arg" in
+        -y|--yes) YES=1 ;;
+        --no-flatpak) FLATPAK=0 ;;
+        --no-firmware) FIRMWARE=0 ;;
+        -h|--help|help) sed -n '3,8p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) die "unknown option $arg (see: saintctl update --help)" ;;
+    esac
+done
+
+[ -e /etc/saintos/live-session ] && die "this is the live session. Install SaintOS first, then update the installed system."
+[ "$(id -u)" = 0 ] && die "run this as your own user (it asks for your password when it needs it)"
+
+bold() { if [ -t 1 ]; then printf '\n\033[1m==> %s\033[0m\n' "$*"; else printf '\n==> %s\n' "$*"; fi; }
+failed=()
+
+bold "System packages (moss)"
+before="$(moss state get-active 2>/dev/null || true)"
+moss_args=(sync -u)
+[ "$YES" = 1 ] && moss_args=(-y sync -u)
+if sudo moss "${moss_args[@]}"; then
+    after="$(moss state get-active 2>/dev/null || true)"
+    if [ -n "$after" ] && [ "$after" != "$before" ]; then
+        echo "New system state #$after (was #$before). If something breaks after a reboot: saintctl rollback"
+        NEW_STATE=1
+    fi
+else
+    failed+=("system packages")
+fi
+
+if [ "$FLATPAK" = 1 ] && command -v flatpak >/dev/null 2>&1; then
+    bold "Flatpak apps"
+    if [ "$YES" = 1 ]; then flatpak update -y --noninteractive || failed+=("Flatpak apps")
+    else flatpak update || failed+=("Flatpak apps"); fi
+fi
+
+if [ "$FIRMWARE" = 1 ] && command -v fwupdmgr >/dev/null 2>&1; then
+    bold "Firmware (fwupd)"
+    fwupdmgr refresh >/dev/null 2>&1 || true
+    fwupdmgr get-updates --no-unreported-check --no-metadata-check 2>/dev/null
+    case $? in
+        0)
+            read -r -p "Install these firmware updates now? Some need a reboot and take a few minutes. [y/N] " ans
+            if [[ "$ans" =~ ^[Yy] ]]; then
+                fwupdmgr update --no-reboot-check || failed+=("firmware")
+            else
+                echo "Skipped. Later: fwupdmgr update"
+            fi
+            ;;
+        2) echo "No firmware updates." ;;
+        *) echo "Couldn't check firmware (no supported devices, or offline)." ;;
+    esac
+fi
+
+# Refresh the bar.
+systemctl start --no-block saintos-update-check.service 2>/dev/null || true
+
+echo
+if [ ${#failed[@]} -gt 0 ]; then
+    echo "Done, with problems in: ${failed[*]}"
+    exit 1
+fi
+echo "Everything is up to date."
+[ "${NEW_STATE:-0}" = 1 ] && echo "Reboot when convenient so a new kernel or drivers take effect."
+exit 0

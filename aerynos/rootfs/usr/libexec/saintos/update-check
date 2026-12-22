@@ -1,0 +1,39 @@
+#!/bin/bash
+# saintos-update-check: count pending updates for the Waybar indicator (saintctl updates).
+# Runs as root from saintos-update-check.timer. Writes /run/saintos/updates.json, changes nothing else
+# (moss refreshes its repository index, which is what a real update would download first anyway).
+set -uo pipefail
+PATH=/usr/sbin:/usr/bin
+umask 022
+
+OUT_DIR=/run/saintos
+OUT="$OUT_DIR/updates.json"
+mkdir -p "$OUT_DIR"
+
+moss_count=-1
+flatpak_count=0
+error=""
+
+# moss logs a "Sync analysis completed" event with the counts; read it from the JSON log.
+if log="$(NO_COLOR=1 moss --log info:json:stderr -y sync -u --dry-run 2>&1 >/dev/null)"; then
+    moss_count="$(printf '%s\n' "$log" | jq -R -s '
+        [split("\n")[] | fromjson? | .. | objects | select(has("upgraded_packages"))
+         | ((.added_packages // 0) + (.upgraded_packages // 0) + (.removed_packages // 0))] | last // empty' 2>/dev/null)"
+    [ -n "$moss_count" ] || { moss_count=-1; error="couldn't read moss's answer"; }
+else
+    error="moss couldn't check for updates (offline?)"
+fi
+
+if command -v flatpak >/dev/null 2>&1; then
+    flatpak_count="$(flatpak remote-ls --system --updates --columns=application 2>/dev/null | grep -c . || true)"
+fi
+
+tmp="$(mktemp "$OUT.XXXXXX")"
+jq -n --argjson moss "$moss_count" --argjson flatpak "${flatpak_count:-0}" --arg error "$error" \
+    --arg checked "$(date -Iseconds)" '{moss: $moss, flatpak: $flatpak, checked: $checked, error: $error}' > "$tmp"
+chmod 0644 "$tmp"
+mv -f "$tmp" "$OUT"
+
+# Tell every Waybar to re-read it (signal 10, see ~/.config/waybar/config.jsonc).
+pkill -RTMIN+10 -x waybar 2>/dev/null || true
+exit 0

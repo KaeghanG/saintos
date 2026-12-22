@@ -19,6 +19,9 @@ ICON_DOCTOR=$'\xef\x83\xb1'
 # power profile can't show Gaming mode through the profile alone.
 MODE_FILE="${XDG_RUNTIME_DIR:-/tmp}/saintctl-mode"
 
+# Commands with their own file. Each starts with a line "# summary: <one line>" that `saintctl help` shows.
+CMD_DIR=/usr/libexec/saintos/cmd
+
 # ── Colors (tput-free ANSI, only inside a tty) ─────────────────────────
 ansi_on=0
 if [ -t 1 ]; then
@@ -137,11 +140,21 @@ Subcommands:
   sched off [--save]   Disable sched_ext (kernel EEVDF)
   doctor               Run system health checks
   waybar               Print one JSON line for Waybar
-  menu                 Show the SaintOS menu (fuzzel), also on Super+P
+  menu                 Show the SaintOS menu, also on Super+P
   game-hook <start|end> GameMode lifecycle hook
 
 Scheduler presets: auto, performance, powersave, default
 EOF
+    local f name summary
+    if compgen -G "${CMD_DIR}/*" >/dev/null; then
+        printf '\nMore commands (saintctl <command> --help for details):\n'
+        for f in "${CMD_DIR}"/*; do
+            [ -x "$f" ] || continue
+            name="${f##*/}"
+            summary="$(sed -n 's/^# summary: //p' "$f" | head -n 1)"
+            printf '  %-20s %s\n' "$name" "$summary"
+        done
+    fi
 }
 
 # ── cmd_status ─────────────────────────────────────────────────────────
@@ -351,6 +364,133 @@ cmd_sched_off() {
 _doctor_ok()   { _green;  printf '  [OK]     %s: %s\n' "$1" "$2";   _reset; }
 _doctor_warn() { _yellow; printf '  [WARN]   %s: %s\n' "$1" "$2";  _reset; }
 _doctor_fail() { _red;    printf '  [FAIL]   %s: %s\n' "$1" "$2";  _reset; }
+_doctor_info() {          printf '  [INFO]   %s: %s\n' "$1" "$2"; }
+
+# Newer checks: GPUs and offload, games using NTSYNC right now, VRR, shader caches, temperatures, SaintOS itself.
+# They add to the counters of cmd_doctor (ok, warn, fail are its locals, visible here through bash's scoping).
+_doctor_more() {
+    # GPUs: which ones, and whether the discrete one sleeps when idle (it should, on laptops).
+    local d vendor name gpus=() dgpu=""
+    for d in /sys/class/drm/card[0-9]*; do
+        [[ "${d##*/}" =~ ^card[0-9]+$ ]] || continue
+        vendor="$(cat "$d/device/vendor" 2>/dev/null)"
+        case "$vendor" in
+            0x10de) name=NVIDIA; dgpu="$d/device" ;;
+            0x1002) name=AMD ;;
+            0x8086) name=Intel ;;
+            *) name="$vendor" ;;
+        esac
+        gpus+=("$name")
+    done
+    if [ "${#gpus[@]}" -ge 2 ]; then
+        _doctor_ok "GPUs" "${gpus[*]}: saint-game runs games on the discrete GPU, the desktop stays on the other"
+        (( ok++ ))
+        if [ -n "$dgpu" ]; then
+            local rs
+            rs="$(cat "$dgpu/power/runtime_status" 2>/dev/null || echo unknown)"
+            if [ "$rs" = suspended ]; then
+                _doctor_ok "NVIDIA power" "asleep while idle (saves battery)"
+                (( ok++ ))
+            else
+                _doctor_info "NVIDIA power" "$rs (fine while a game or video runs; if idle, something holds it awake: lsof /dev/nvidia*)"
+            fi
+        fi
+    elif [ "${#gpus[@]}" -eq 1 ]; then
+        _doctor_ok "GPU" "${gpus[0]}"
+        (( ok++ ))
+    fi
+
+    # NTSYNC in running games: a wineserver with /dev/ntsync open uses it.
+    local pid using=0 total=0
+    for pid in $(pgrep -x wineserver 2>/dev/null); do
+        total=$((total + 1))
+        ls -l "/proc/$pid/fd" 2>/dev/null | grep -q /dev/ntsync && using=$((using + 1))
+    done
+    if [ "$total" -gt 0 ]; then
+        if [ "$using" -eq "$total" ]; then
+            _doctor_ok "NTSYNC in games" "$using of $total running Wine/Proton games use it"
+            (( ok++ ))
+        else
+            _doctor_warn "NTSYNC in games" "$using of $total running games use it"
+            printf '         fix: use Proton 10 or newer (or GE-Proton/Proton-CachyOS: saintctl proton install ge)\n'
+            (( warn++ ))
+        fi
+    else
+        _doctor_info "NTSYNC in games" "no game running now (start one, then run doctor again)"
+    fi
+
+    # VRR
+    if command -v niri >/dev/null 2>&1 && [ -n "${NIRI_SOCKET:-}" ]; then
+        local vrr
+        vrr="$(niri msg --json outputs 2>/dev/null | jq -r '(if type == "object" then [.[]] else . end) | map(select(.vrr_supported)) | map(.name) | join(", ")' 2>/dev/null)"
+        if [ -n "$vrr" ]; then
+            if [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/saintos/vrr-off" ]; then
+                _doctor_info "VRR" "$vrr support it, but it's off (saintctl vrr on)"
+            else
+                _doctor_ok "VRR" "on for games on $vrr"
+                (( ok++ ))
+            fi
+        else
+            _doctor_info "VRR" "no monitor here supports it"
+        fi
+    fi
+
+    # Shader caches: sizes only (they're meant to be big; clearing them brings back stutter for a while).
+    local c sizes=()
+    for c in "$HOME/.cache/mesa_shader_cache_db" "$HOME/.cache/mesa_shader_cache" "$HOME/.cache/nvidia" \
+             "$HOME/.local/share/Steam/steamapps/shadercache"; do
+        [ -d "$c" ] && sizes+=("$(du -sh "$c" 2>/dev/null | cut -f1) ${c#"$HOME"/}")
+    done
+    [ "${#sizes[@]}" -gt 0 ] && _doctor_info "shader caches" "$(IFS=,; echo "${sizes[*]}" | sed 's/,/, /g')"
+
+    # Temperatures and throttling.
+    local h label temp t max=0 where=""
+    for h in /sys/class/hwmon/hwmon*; do
+        case "$(cat "$h/name" 2>/dev/null)" in
+            coretemp|k10temp|zenpower)
+                for temp in "$h"/temp*_input; do
+                    [ -r "$temp" ] || continue
+                    label="$(cat "${temp%_input}_label" 2>/dev/null || echo CPU)"
+                    t=$(( $(cat "$temp") / 1000 ))
+                    [ "$t" -gt "$max" ] && { max=$t; where=$label; }
+                done ;;
+        esac
+    done
+    if [ "$max" -gt 0 ]; then
+        if [ "$max" -ge 95 ]; then
+            _doctor_warn "CPU temperature" "${max}°C ($where): it will throttle"
+            printf '         fix: clean the vents, raise the laptop at the back, or use Balanced mode\n'
+            (( warn++ ))
+        else
+            _doctor_ok "CPU temperature" "${max}°C ($where)"
+            (( ok++ ))
+        fi
+    fi
+    local thr
+    thr="$(cat /sys/devices/system/cpu/cpu0/thermal_throttle/package_throttle_count 2>/dev/null || echo "")"
+    [ -n "$thr" ] && [ "$thr" -gt 0 ] && _doctor_info "CPU throttling" "$thr times since boot (some is normal under load; many means heat trouble)"
+
+    # SaintOS itself.
+    if [ -e /etc/saintos/live-session ]; then
+        _doctor_info "SaintOS" "live session (updates and rollback work after installing)"
+    else
+        . /usr/libexec/saintos/lib.sh
+        if moss_installed_names | grep -qx 'saintos-desktop'; then
+            _doctor_ok "SaintOS package" "installed: moss keeps saintctl and the themes through updates"
+            (( ok++ ))
+        else
+            _doctor_fail "SaintOS package" "saintos-desktop isn't installed: an update would remove saintctl"
+            printf '         fix: sudo moss pkg add saintos-desktop\n'
+            (( fail++ ))
+        fi
+        if systemctl -q is-enabled saintos-update-check.timer 2>/dev/null; then
+            local upd
+            upd="$(saintctl updates 2>/dev/null | sed -n 's/^System packages: */last check: /p')"
+            _doctor_ok "update check" "every 6 hours (${upd:-first check a few minutes after boot})"
+            (( ok++ ))
+        fi
+    fi
+}
 
 # ── cmd_doctor ─────────────────────────────────────────────────────────
 cmd_doctor() {
@@ -482,7 +622,7 @@ cmd_doctor() {
         (( ok++ ))
     else
         _doctor_warn "GameMode" "not installed"
-        printf '         fix: sudo zypper install gamemode\n'
+        printf '         fix: sudo moss pkg add gamemode\n'
         (( warn++ ))
     fi
 
@@ -500,7 +640,7 @@ cmd_doctor() {
         fi
     else
         _doctor_warn "Vulkan" "vulkaninfo not installed"
-        printf '         fix: sudo zypper install vulkan-tools\n'
+        printf '         fix: sudo moss pkg add vulkan-tools\n'
         (( warn++ ))
     fi
 
@@ -541,6 +681,8 @@ cmd_doctor() {
         _doctor_ok "I/O schedulers" "no disks found"
         (( ok++ ))
     fi
+
+    _doctor_more
 
     # Summary line
     printf '\n%d ok, %d warnings, %d failures\n' "$ok" "$warn" "$fail"
@@ -584,10 +726,7 @@ cmd_waybar() {
 
 # ── cmd_menu ───────────────────────────────────────────────────────────
 cmd_menu() {
-    if ! command -v fuzzel >/dev/null 2>&1; then
-        notify "SaintOS" "fuzzel is not installed"
-        exit 0
-    fi
+    . /usr/libexec/saintos/lib.sh
 
     local lines=(
         "${ICON_GAMING}  Gaming mode"
@@ -598,11 +737,18 @@ cmd_menu() {
         "${ICON_SCHED}  Scheduler: flash"
         "${ICON_SCHED}  Scheduler: cosmos"
         "${ICON_SCHED}  Scheduler: off (kernel EEVDF)"
+        "  Change the theme"
+        "  Night light on/off"
+        "  Update everything"
+        "  Proton versions (GE, CachyOS)"
         "${ICON_DOCTOR}  System doctor"
+        "  Tweak Center"
     )
+    # Live session: installing comes first.
+    [ -e /etc/saintos/live-session ] && lines=("  Install SaintOS" "${lines[@]}")
 
     local sel
-    sel="$(printf '%s\n' "${lines[@]}" | fuzzel --dmenu --prompt "SaintOS > " --lines 9 2>/dev/null)" || true
+    sel="$(printf '%s\n' "${lines[@]}" | saint_dmenu "SaintOS")" || true
 
     [ -z "$sel" ] && exit 0
 
@@ -615,7 +761,13 @@ cmd_menu() {
         *"Scheduler: flash"*) cmd_sched_set flash auto ;;
         *"Scheduler: cosmos"*) cmd_sched_set cosmos auto ;;
         *"off (kernel EEVDF)"*) cmd_sched_off ;;
-        *"System doctor"*)   alacritty --hold -e saintctl doctor & ;;
+        *"Change the theme"*) exec "${CMD_DIR}/theme" menu ;;
+        *"Night light"*)     exec "${CMD_DIR}/nightlight" toggle ;;
+        *"Update everything"*) setsid -f alacritty --class saintos-float --hold -e saintctl update >/dev/null 2>&1 ;;
+        *"Proton versions"*) setsid -f alacritty --class saintos-float --hold -e sh -c 'saintctl proton list; echo; echo "Install: saintctl proton install ge   (or cachyos)"; exec "${SHELL:-bash}"' >/dev/null 2>&1 ;;
+        *"System doctor"*)   setsid -f alacritty --class saintos-float --hold -e saintctl doctor >/dev/null 2>&1 ;;
+        *"Tweak Center"*)    setsid -f "${CMD_DIR}/tweaks" >/dev/null 2>&1 ;;
+        *"Install SaintOS"*) setsid -f alacritty --class saintos-installer -o window.dimensions.columns=100 -o window.dimensions.lines=32 -e sudo saint-install >/dev/null 2>&1 ;;
     esac
 }
 
@@ -631,7 +783,8 @@ cmd_game_hook() {
                 printf 'mode=%s\n' "$(mode_current)" > "$state_file"
                 printf 'sched=%s\n' "$(sched_current)" >> "$state_file"
                 cmd_mode gaming --quiet
-                notify "Game on" "Gaming mode until you quit"
+                run_root focus-on || true
+                notify "Game on" "Gaming mode and focus mode until you quit"
             fi
             ;;
         end)
@@ -654,6 +807,7 @@ cmd_game_hook() {
                     fi
                 fi
 
+                run_root focus-off || true
                 rm -f "$state_file"
                 notify "Game over" "Back to ${saved_mode} mode"
             fi
@@ -705,6 +859,10 @@ main() {
             cmd_game_hook "$1"
             ;;
         *)
+            # Other commands live in their own files: /usr/libexec/saintos/cmd/<name>.
+            if [[ "$subcmd" =~ ^[a-z][a-z0-9-]*$ ]] && [ -x "${CMD_DIR}/${subcmd}" ]; then
+                exec "${CMD_DIR}/${subcmd}" "$@"
+            fi
             printf 'Unknown subcommand: %s\n' "$subcmd" >&2
             cmd_help >&2
             exit 2

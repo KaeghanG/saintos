@@ -1,0 +1,147 @@
+#!/bin/bash
+# summary: Developer tools in one go: containers, distrobox, editors, lazygit, GitHub CLI
+#
+# saintctl devpack                   the tools, and which are installed
+# saintctl devpack install all       install all of them
+# saintctl devpack install NAME...   install some (e.g. saintctl devpack install distrobox github)
+# saintctl devpack nvim-preset       set up Neovim with the LazyVim starter config (your old config is kept as a backup)
+#
+# Distrobox gives you other distros' packages (apt, pacman, dnf) in containers that share your home folder.
+
+set -uo pipefail
+. /usr/libexec/saintos/lib.sh
+
+# ── items ────────────────────────────────────────────────────────────────────
+ITEMS='containers|podman|podman|Podman, Docker-compatible containers without a daemon
+distrobox|distrobox podman|distrobox|Distrobox, other distros'\'' packages in a container (Ubuntu, Arch, Fedora...)
+vscodium|vscodium|codium|VSCodium, VS Code without Microsoft'\''s telemetry
+zed|zed|zed|Zed, a fast editor
+neovim|neovim|nvim|Neovim
+lazygit|lazygit|lazygit|lazygit, git in the terminal
+github|github-cli|gh|GitHub CLI (gh)'
+
+# ── help ─────────────────────────────────────────────────────────────────────
+print_help() {
+    sed -n '3,9p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+cmd="${1:-list}"
+case "$cmd" in
+    -h|--help|help) print_help; exit 0 ;;
+esac
+
+# ── list ─────────────────────────────────────────────────────────────────────
+if [[ "$cmd" == "list" ]]; then
+    printf '%-11s %-14s %s\n' Name State What
+    while IFS='|' read -r name packages cmd_name desc; do
+        state="$(command -v "$cmd_name" &>/dev/null && echo installed || echo '-')"
+        printf '%-11s %-14s %s\n' "$name" "$state" "$desc"
+    done <<< "$ITEMS"
+    echo
+    echo "Install: saintctl devpack install all   (or some names)"
+    exit 0
+fi
+
+# ── helpers ──────────────────────────────────────────────────────────────────
+item_packages() {
+    local target="$1"
+    while IFS='|' read -r name packages _cmd _desc; do
+        if [[ "$name" == "$target" ]]; then echo "$packages"; return 0; fi
+    done <<< "$ITEMS"
+    return 1
+}
+
+item_command() {
+    local target="$1"
+    while IFS='|' read -r name _packages cmd_name _desc; do
+        if [[ "$name" == "$target" ]]; then echo "$cmd_name"; return 0; fi
+    done <<< "$ITEMS"
+    return 1
+}
+
+# ── install ──────────────────────────────────────────────────────────────────
+if [[ "$cmd" == "install" ]]; then
+    if [[ -f /etc/saintos/live-session ]]; then
+        die "the live session runs from memory: install SaintOS first"
+    fi
+
+    shift  # past "install"
+    [[ $# -gt 0 ]] || die "name what to install, or all (see: saintctl devpack)"
+    local_items=("$@")
+
+    if [[ "${local_items[0]}" == "all" ]]; then
+        local_items=()
+        while IFS='|' read -r name _packages _cmd _desc; do local_items+=("$name"); done <<< "$ITEMS"
+    fi
+
+    # validate names
+    want_subuid=()
+    for item in "${local_items[@]}"; do
+        item_packages "$item" >/dev/null || die "unknown item '$item' (see: saintctl devpack)"
+        [[ "$item" == "containers" || "$item" == "distrobox" ]] && want_subuid+=("$item")
+    done
+
+    # drop already-installed
+    declare -A final_pkgs=()
+    for item in "${local_items[@]}"; do
+        cmd_name="$(item_command "$item")"
+        if command -v "$cmd_name" &>/dev/null; then continue; fi
+        for p in $(item_packages "$item"); do final_pkgs["$p"]=1; done
+    done
+
+    if [[ ${#final_pkgs[@]} -eq 0 ]]; then
+        echo "Everything is already installed."
+        exit 0
+    fi
+
+    # install
+    mapfile -t pkgs < <(printf '%s\n' "${!final_pkgs[@]}" | sort -u)
+    echo "Installing: ${pkgs[*]}"
+    if ! sudo moss pkg add "${pkgs[@]}"; then
+        die "install failed"
+    fi
+
+    # subuid check
+    if [[ ${#want_subuid[@]} -gt 0 ]]; then
+        if ! grep -q "^${USER}:" /etc/subuid 2>/dev/null; then
+            echo "Rootless containers need a subuid range: sudo usermod --add-subuids 100000-165535 --add-subgids 100000-165535 $USER"
+        fi
+    fi
+
+    echo "Done."
+
+    for item in "${want_subuid[@]}"; do
+        if [[ "$item" == "distrobox" ]]; then
+            echo "Try: distrobox create --name ubuntu --image ubuntu:24.04"
+            break
+        fi
+    done
+    exit 0
+fi
+
+# ── nvim-preset ──────────────────────────────────────────────────────────────
+if [[ "$cmd" == "nvim-preset" ]]; then
+    if ! command -v nvim &>/dev/null; then
+        die "install Neovim first: saintctl devpack install neovim"
+    fi
+
+    config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/nvim"
+
+    if [[ -d "$config_dir" ]] && [[ -n "$(ls -A "$config_dir" 2>/dev/null)" ]]; then
+        backup="${config_dir}.bak-$(date +%Y%m%d-%H%M%S)"
+        mv "$config_dir" "$backup"
+        note "Your old Neovim config is now in $backup"
+    fi
+
+    if ! git clone --depth 1 https://github.com/LazyVim/starter "$config_dir"; then
+        die "download failed"
+    fi
+
+    rm -rf "${config_dir}/.git"
+    echo "LazyVim is set up. Start nvim: it installs its plugins on first start."
+    exit 0
+fi
+
+# unknown command
+print_help >&2
+exit 2

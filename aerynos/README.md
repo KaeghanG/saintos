@@ -7,7 +7,8 @@ rebuilt on [aerynOS](https://aerynos.com) (alpha, rolling, `moss` packages). Nam
 **Status (2026-12-21):** builds, and boots in VirtualBox (UEFI) straight into Niri. Checked in the running
 live system: the sysctls, NTSYNC access, zram, MGLRU, THP defrag, the services, and `saintctl` mode switching
 (Gaming = `scx_flash`, Battery = `scx_lavd`, Balanced = kernel EEVDF) through `scx_loader` with no password
-prompt. Not tested yet: real hardware, NVIDIA, Steam and games.
+prompt. `saint-install` installs to an empty disk and the installed system boots with the splash, the lock
+screen and the desktop. Not tested yet: real hardware, NVIDIA, Steam and games, installing next to Windows.
 
 ## Build
 
@@ -26,7 +27,9 @@ The ISO, its package list and sha256 land in `out/`. Only one build runs at a ti
 | `build-iso.sh` | UEFI live ISO builder, derived from aerynOS [img-tests](https://github.com/AerynOS/img-tests) `desktop/img.sh` (MPL-2.0) |
 | `pkglist` | Packages, one per line (names checked with `moss pkg info`) |
 | `post-install.sh` | Runs inside the image: branding, live user, services |
-| `rootfs/` | Files copied over the image (configs, `saintctl`) |
+| `rootfs/` | The SaintOS files (configs, `saintctl`, `saint-install`, themes, splash) |
+| `package/` | Turns `rootfs/` into the `saintos-desktop` moss package, served from a repository inside the image |
+| `tools/` | Generators for the boot splash (`make-splash.py`) |
 | `branding.conf` | Name, ID, version and ISO label |
 
 ## Design decisions
@@ -40,12 +43,18 @@ The ISO, its package list and sha256 land in `out/`. Only one build runs at a ti
   in performance mode, the best-measured option for CPU-bound games.
 - **NVIDIA:** NVIDIA's own `DynamicPowerManagement` default, memory zeroing left on, `nvidia-powerd` started when
   the driver binds (laptop Dynamic Boost), `nvidia-persistenced` off.
+- **Boot splash as an extra initrd.** aerynOS's kernel initrd already has Plymouth's two-step engine, so the
+  theme and `plymouthd.conf` ship as `/usr/lib/kernel/initrd.d/60-saintos-theme.initrd`, which moss adds to
+  every boot entry; no initrd rebuild. Its name must not contain "splash": it lands on the kernel command line,
+  and Plymouth only checks the first place a word appears there.
+- **Installer layout = aerynOS's.** ESP at `/efi`, XBOOTLDR (type `BC13C2FF-59E6-4262-A352-B275FD6F7172`) at
+  `/boot`, where moss puts kernels and boot entries.
 
 ## Known issues
 
-- Alacritty draws nothing under VirtualBox's 3D graphics (a VM graphics quirk; real GPUs are fine). Use
-  Ctrl+Alt+F2 for a text console in the VM.
 - aerynOS's `systemd-loop@…sr0.service` fails on the live CD (cosmetic).
-- The tools in `/usr` (`saintctl`, `saint-game`, the polkit action) disappear after a `moss` transaction on the
-  running system; they need to become a `.stone` package in our own repository.
-- No installer yet, and the live session has no lock screen.
+- The boot menu title comes from aerynOS's `/usr/lib/os-release`, so it reads "aerynOS".
+- `saintos-desktop` lives in a repository inside the image, so tool updates need a new ISO until there's a
+  public SaintOS repository.
+- VirtualBox's 3D graphics need GTK's cairo renderer and Alacritty's GLES2 renderer; SaintOS sets both only on
+  the VM graphics drivers (`vmwgfx`, `vboxvideo`).

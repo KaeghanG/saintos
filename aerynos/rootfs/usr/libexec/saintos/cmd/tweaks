@@ -1,0 +1,263 @@
+#!/usr/bin/env python3
+# summary: Tweak Center: every SaintOS tweak with a switch, what it does, and how well it's proven
+#
+# saintctl tweaks                  open the Tweak Center window (in a terminal without a desktop: the list)
+# saintctl tweaks list             every tweak, its state and evidence grade
+# saintctl tweaks set ID VALUE     on/off for switches, or a choice value (e.g. saintctl tweaks set mode gaming)
+#
+# The catalog is /usr/share/saintos/tweaks.toml; add or override tweaks in ~/.config/saintos/tweaks.toml.
+import os
+import subprocess
+import sys
+import threading
+import tomllib
+from pathlib import Path
+
+SYSTEM_CATALOG = Path("/usr/share/saintos/tweaks.toml")
+USER_CATALOG = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "saintos" / "tweaks.toml"
+GRADE_TEXT = {"A": "Proven", "B": "Good evidence", "C": "Mixed evidence", "X": "Hurts"}
+
+
+def load_catalog():
+    tweaks, order = {}, []
+    for path in (SYSTEM_CATALOG, USER_CATALOG):
+        try:
+            data = tomllib.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            continue
+        except (OSError, tomllib.TOMLDecodeError) as e:
+            print(f"Skipping {path}: {e}", file=sys.stderr)
+            continue
+        for t in data.get("tweak", []):
+            if not isinstance(t, dict) or "id" not in t or t.get("kind") not in ("switch", "choice", "conf"):
+                continue
+            if t["id"] not in tweaks:
+                order.append(t["id"])
+            tweaks[t["id"]] = t
+    return [tweaks[i] for i in order]
+
+
+def sh(cmd, timeout=60):
+    r = subprocess.run(["sh", "-c", cmd], capture_output=True, text=True, timeout=timeout)
+    return r.returncode, r.stdout.strip(), r.stderr.strip()
+
+
+def conf_path(t):
+    return Path(os.path.expanduser(t["file"]))
+
+
+def conf_get(t):
+    try:
+        return f"{t['key']}=1" in conf_path(t).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return False
+
+
+def conf_set(t, on):
+    p = conf_path(t)
+    lines = []
+    try:
+        lines = [l for l in p.read_text(encoding="utf-8").splitlines() if not l.startswith(t["key"] + "=")]
+    except OSError:
+        pass
+    if on:
+        lines.append(f"{t['key']}=1")
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+    tmp.replace(p)
+
+
+def state(t):
+    """True/False for switch and conf, the current value for choice; None if unknown."""
+    try:
+        if t["kind"] == "conf":
+            return conf_get(t)
+        if t["kind"] == "switch":
+            return sh(t["check"], timeout=10)[0] == 0
+        return sh(t["current"], timeout=10)[1] or None
+    except (subprocess.TimeoutExpired, OSError, KeyError):
+        return None
+
+
+def apply(t, value):
+    """Returns (ok, message)."""
+    try:
+        if t["kind"] == "conf":
+            conf_set(t, bool(value))
+            return True, ""
+        if t["kind"] == "switch":
+            code, out, err = sh(t["on"] if value else t["off"])
+        else:
+            allowed = [o[0] for o in t.get("options", [])]
+            if value not in allowed:
+                return False, f"{value} isn't one of: {', '.join(allowed)}"
+            code, out, err = sh(t["set"].replace("{value}", value))
+        return code == 0, err or out
+    except (subprocess.TimeoutExpired, OSError, KeyError) as e:
+        return False, str(e)
+
+
+# ── command line ────────────────────────────────────────────────────────────────
+
+def cli_list(tweaks):
+    group = None
+    for t in tweaks:
+        if t.get("group") != group:
+            group = t.get("group")
+            print(f"\n{group}")
+        s = state(t)
+        shown = s if t["kind"] == "choice" else ("on" if s else "off") if s is not None else "?"
+        print(f"  {t['id']:<12} {shown:<10} [{t.get('grade', '?')}] {t.get('title', '')}")
+    print("\nChange one: saintctl tweaks set ID on|off|VALUE    Grades: A proven, B good evidence, C mixed")
+
+
+def cli_set(tweaks, tid, value):
+    t = next((x for x in tweaks if x["id"] == tid), None)
+    if not t:
+        print(f"No tweak '{tid}' (see: saintctl tweaks list)", file=sys.stderr)
+        return 2
+    if t["kind"] != "choice":
+        if value not in ("on", "off"):
+            print("Use on or off", file=sys.stderr)
+            return 2
+        value = value == "on"
+    ok, msg = apply(t, value)
+    if msg:
+        print(msg)
+    return 0 if ok else 1
+
+
+# ── window ──────────────────────────────────────────────────────────────────────
+
+def run_gui(tweaks):
+    import gi
+    gi.require_version("Gtk", "4.0")
+    gi.require_version("Adw", "1")
+    from gi.repository import Adw, GLib, Gtk
+
+    def in_background(work, done):
+        def runner():
+            result = work()
+            GLib.idle_add(done, result)
+        threading.Thread(target=runner, daemon=True).start()
+
+    class Window(Adw.ApplicationWindow):
+        def __init__(self, app):
+            super().__init__(application=app, title="SaintOS Tweak Center", default_width=760, default_height=760)
+            self.toasts = Adw.ToastOverlay()
+            view = Adw.ToolbarView()
+            view.add_top_bar(Adw.HeaderBar())
+            page = Adw.PreferencesPage()
+            groups = {}
+            for t in tweaks:
+                g = t.get("group", "Other")
+                if g not in groups:
+                    groups[g] = Adw.PreferencesGroup(title=g)
+                    page.add(groups[g])
+                groups[g].add(self.make_row(t))
+            legend = Adw.PreferencesGroup(description="Evidence: A proven · B good evidence · C mixed. "
+                                          "Add your own tweaks in ~/.config/saintos/tweaks.toml.")
+            page.add(legend)
+            view.set_content(page)
+            self.toasts.set_child(view)
+            self.set_content(self.toasts)
+
+        def toast(self, text):
+            self.toasts.add_toast(Adw.Toast(title=GLib.markup_escape_text(text[:200]), timeout=4))
+
+        def subtitle(self, t):
+            grade = t.get("grade", "?")
+            return f"<b>{grade} · {GRADE_TEXT.get(grade, '')}</b>  {GLib.markup_escape_text(t.get('about', ''))}"
+
+        def make_row(self, t):
+            if t["kind"] == "choice":
+                opts = t.get("options", [])
+                row = Adw.ComboRow(title=t["title"], subtitle=self.subtitle(t), use_subtitle=False)
+                row.set_model(Gtk.StringList.new([o[1] for o in opts]))
+                row.set_sensitive(False)
+                row._busy = True
+
+                def got(value):
+                    idx = next((i for i, o in enumerate(opts) if o[0] == value), Gtk.INVALID_LIST_POSITION)
+                    row.set_selected(idx)
+                    row._busy = False
+                    row.set_sensitive(True)
+                in_background(lambda: state(t), got)
+
+                def changed(r, _pspec):
+                    if r._busy or r.get_selected() >= len(opts):
+                        return
+                    value = opts[r.get_selected()][0]
+                    r._busy = True
+                    r.set_sensitive(False)
+                    def done(res):
+                        ok, msg = res
+                        self.toast(f"{t['title']}: {opts[r.get_selected()][1]}" if ok else f"Couldn't change {t['title']}: {msg}")
+                        r._busy = False
+                        r.set_sensitive(True)
+                    in_background(lambda: apply(t, value), done)
+                row.connect("notify::selected", changed)
+            else:
+                row = Adw.SwitchRow(title=t["title"], subtitle=self.subtitle(t))
+                row.set_sensitive(False)
+                row._busy = True
+
+                def got(value):
+                    row.set_active(bool(value))
+                    row._busy = False
+                    row.set_sensitive(value is not None)
+                in_background(lambda: state(t), got)
+
+                def toggled(r, _pspec):
+                    if r._busy:
+                        return
+                    value = r.get_active()
+                    r._busy = True
+                    r.set_sensitive(False)
+                    def done(res):
+                        ok, msg = res
+                        if not ok:
+                            r.set_active(not value)
+                            self.toast(f"Couldn't change {t['title']}: {msg}")
+                        r._busy = False
+                        r.set_sensitive(True)
+                    in_background(lambda: apply(t, value), done)
+                row.connect("notify::active", toggled)
+            row.set_subtitle_lines(4)
+            return row
+
+    app = Adw.Application(application_id="org.saintos.TweakCenter")
+    app.connect("activate", lambda a: Window(a).present())
+    return app.run([sys.argv[0]])
+
+
+def main():
+    args = sys.argv[1:]
+    if args and args[0] in ("-h", "--help", "help"):
+        with open(__file__, encoding="utf-8") as f:
+            print("".join(l[2:] if l.startswith("# ") else "\n" for l in f.readlines()[3:8]), end="")
+        return 0
+    tweaks = load_catalog()
+    if not tweaks:
+        print("No tweaks found (catalog missing?)", file=sys.stderr)
+        return 1
+    if not args:
+        if os.environ.get("WAYLAND_DISPLAY"):
+            try:
+                return run_gui(tweaks)
+            except (ImportError, ValueError) as e:
+                print(f"No window ({e}); here's the list instead.", file=sys.stderr)
+        cli_list(tweaks)
+        return 0
+    if args[0] == "list":
+        cli_list(tweaks)
+        return 0
+    if args[0] == "set" and len(args) == 3:
+        return cli_set(tweaks, args[1], args[2])
+    print("usage: saintctl tweaks [list | set ID VALUE]", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

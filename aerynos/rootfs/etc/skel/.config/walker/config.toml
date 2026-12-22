@@ -1,0 +1,37 @@
+# SaintOS launcher settings. Walker's full list of options:
+# https://github.com/abenz1267/walker/blob/master/resources/config.toml
+theme = "saintos"
+close_when_open = true
+click_to_close = true
+single_click_activation = true
+
+[providers]
+default = ["desktopapplications", "calc", "runner", "websearch"]
+empty = ["desktopapplications"]
+
+# Type one of these first to search something else:
+#   =  calculator      :  clipboard history    .  emoji and symbols
+#   /  files           >  run a command        ;  list of providers
+[[providers.prefixes]]
+prefix = ";"
+provider = "providerlist"
+
+[[providers.prefixes]]
+prefix = ">"
+provider = "runner"
+
+[[providers.prefixes]]
+prefix = "/"
+provider = "files"
+
+[[providers.prefixes]]
+prefix = "."
+provider = "symbols"
+
+[[providers.prefixes]]
+prefix = "="
+provider = "calc"
+
+[[providers.prefixes]]
+prefix = ":"
+provider = "clipboard"

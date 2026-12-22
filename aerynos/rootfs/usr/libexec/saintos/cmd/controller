@@ -1,0 +1,55 @@
+#!/bin/bash
+# summary: Game controllers: what's connected, battery levels, and an input tester
+#
+# saintctl controller          connected controllers and their battery
+# saintctl controller test     watch a controller's buttons and sticks live (evtest)
+#
+# Xbox, PlayStation (DualShock 4, DualSense), Switch Pro and Steam controllers work with the kernel's own
+# drivers and Steam's udev rules (steam-devices). Pair Bluetooth controllers from the bar's Bluetooth icon.
+set -uo pipefail
+. /usr/libexec/saintos/lib.sh
+
+# Joystick-like input devices: name and event node, from sysfs.
+controllers() {
+    local js dev name
+    for js in /sys/class/input/js*; do
+        [ -e "$js" ] || continue
+        dev="$(readlink -f "$js/device")"
+        name="$(cat "$dev/name" 2>/dev/null || echo "unknown")"
+        printf '%s\t%s\n' "$name" "$(basename "$(ls -d "$dev"/event* 2>/dev/null | head -n1)")"
+    done
+}
+
+# Batteries reported by controller drivers (hid-playstation, hid-nintendo, xpad, hid-steam...).
+batteries() {
+    local b model cap status
+    for b in /sys/class/power_supply/*; do
+        [ -e "$b/scope" ] && [ "$(cat "$b/scope" 2>/dev/null)" = Device ] || continue
+        model="$(cat "$b/model_name" 2>/dev/null || basename "$b")"
+        cap="$(cat "$b/capacity" 2>/dev/null || cat "$b/capacity_level" 2>/dev/null || echo "?")"
+        status="$(cat "$b/status" 2>/dev/null || echo "")"
+        printf '  %-40s %s%s %s\n' "$model" "$cap" "$([[ "$cap" =~ ^[0-9]+$ ]] && echo %)" "$status"
+    done
+}
+
+case "${1:-list}" in
+    list)
+        list="$(controllers)"
+        if [ -z "$list" ]; then
+            echo "No controllers connected."
+            echo "USB: plug it in. Bluetooth: put it in pairing mode, then click the Bluetooth icon in the bar."
+        else
+            echo "Controllers:"
+            while IFS=$'\t' read -r name ev; do printf '  %-40s %s\n' "$name" "/dev/input/$ev"; done <<<"$list"
+        fi
+        bat="$(batteries)"
+        if [ -n "$bat" ]; then echo; echo "Batteries:"; printf '%s\n' "$bat"; fi
+        ;;
+    test)
+        command -v evtest >/dev/null 2>&1 || die "evtest isn't installed"
+        echo "Pick the controller by number, then press buttons. Ctrl+C to stop."
+        exec sudo evtest
+        ;;
+    -h|--help|help) sed -n '3,8p' "$0" | sed 's/^# \{0,1\}//' ;;
+    *) sed -n '3,8p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+esac

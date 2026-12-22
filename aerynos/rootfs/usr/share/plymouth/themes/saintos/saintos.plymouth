@@ -1,0 +1,76 @@
+# SaintOS boot splash: the Dark Angelic emblem with a breathing halo, and a thin gold progress line.
+# Engine: two-step (already in aerynOS's kernel initrd); the throbber is placed by its centre. Art: tools/make-splash.py in the SaintOS repo.
+[Plymouth Theme]
+Name=SaintOS
+Description=Dark Angelic emblem with a breathing halo
+ModuleName=two-step
+
+[two-step]
+ImageDir=/usr/share/plymouth/themes/saintos
+HorizontalAlignment=.5
+VerticalAlignment=.45
+WatermarkHorizontalAlignment=.5
+WatermarkVerticalAlignment=.5
+DialogHorizontalAlignment=.5
+DialogVerticalAlignment=.70
+TitleHorizontalAlignment=.5
+TitleVerticalAlignment=.78
+Transition=none
+TransitionDuration=0.0
+BackgroundStartColor=0x0b0a10
+BackgroundEndColor=0x08070c
+ProgressBarHorizontalAlignment=.5
+ProgressBarVerticalAlignment=.66
+ProgressBarWidth=260
+ProgressBarHeight=3
+ProgressBarBackgroundColor=0x2a2433
+ProgressBarForegroundColor=0xe2b857
+MessageBelowAnimation=true
+
+[boot-up]
+UseProgressBar=true
+UseAnimation=true
+UseEndAnimation=false
+UseFirmwareBackground=false
+
+[shutdown]
+UseProgressBar=false
+UseAnimation=true
+UseEndAnimation=false
+UseFirmwareBackground=false
+
+[reboot]
+UseProgressBar=false
+UseAnimation=true
+UseEndAnimation=false
+UseFirmwareBackground=false
+
+[updates]
+SuppressMessages=true
+UseProgressBar=true
+UseAnimation=true
+ProgressBarShowPercentComplete=true
+UseEndAnimation=false
+UseFirmwareBackground=false
+Title=Installing updates...
+SubTitle=Do not turn off your computer
+
+[system-upgrade]
+SuppressMessages=true
+UseProgressBar=true
+UseAnimation=true
+ProgressBarShowPercentComplete=true
+UseEndAnimation=false
+UseFirmwareBackground=false
+Title=Upgrading SaintOS...
+SubTitle=Do not turn off your computer
+
+[firmware-upgrade]
+SuppressMessages=true
+UseProgressBar=true
+UseAnimation=true
+ProgressBarShowPercentComplete=true
+UseEndAnimation=false
+UseFirmwareBackground=false
+Title=Upgrading firmware...
+SubTitle=Do not turn off your computer

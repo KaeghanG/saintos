@@ -1,0 +1,87 @@
+/* SaintOS notifications. The colors come from the current theme (saintctl theme), written to saintos-colors.css. */
+@import "saintos-colors.css";
+
+* {
+    font-family: "JetBrains Mono", "Symbols Nerd Font", sans-serif;
+}
+
+.notification-row { outline: none; }
+
+/* No boxes behind cards: swaync's defaults paint groups and rows gray. */
+.notification-group,
+.notification-group:hover,
+.notification-group:focus,
+.notification-row:hover,
+.notification-row:focus,
+.notification-row .notification-background {
+    background: transparent;
+    box-shadow: none;
+}
+.notification-group-headers { color: @fg_dim; }
+.notification-group-icon { color: @accent; }
+
+.notification,
+.notification-row .notification-background .notification {
+    background: alpha(@bg_alt, 0.96);
+    color: @fg;
+    border: 1px solid alpha(@accent, 0.45);
+    border-radius: 12px;
+    margin: 6px 8px;
+    box-shadow: 0 6px 18px alpha(black, 0.35);
+}
+
+.notification.critical { border-color: @urgent; }
+
+.notification .summary { color: @accent_bright; font-weight: bold; }
+.notification .body { color: @fg; }
+.notification .time { color: @fg_dim; }
+
+.notification-action,
+.notification-default-action {
+    background: transparent;
+    color: @fg;
+    border-radius: 10px;
+}
+.notification-action:hover,
+.notification-default-action:hover { background: alpha(@accent, 0.15); }
+
+.close-button {
+    background: alpha(@second, 0.85);
+    color: @fg;
+    border-radius: 100%;
+    margin: 6px;
+}
+
+.control-center {
+    background: alpha(@bg, 0.94);
+    color: @fg;
+    border: 1px solid alpha(@accent, 0.4);
+    border-radius: 14px;
+    padding: 6px;
+}
+
+.widget-title { color: @accent_bright; font-size: 1.2rem; margin: 8px; }
+.widget-title > button,
+.widget-inhibitors > button {
+    background: alpha(@accent, 0.15);
+    color: @fg;
+    border: 1px solid alpha(@accent, 0.4);
+    border-radius: 8px;
+    padding: 2px 10px;
+}
+.widget-title > button:hover { background: alpha(@accent, 0.3); }
+
+.widget-dnd { margin: 8px; color: @fg; }
+.widget-dnd > label { color: @fg; font-size: 1rem; }
+.widget-dnd > switch { background: @bg_raised; border-radius: 12px; }
+.widget-dnd > switch:checked { background: @accent; }
+.widget-dnd > switch slider { background: @fg; border-radius: 12px; }
+
+.widget-mpris .widget-mpris-player {
+    background: @bg_alt;
+    border-radius: 12px;
+    margin: 8px;
+    padding: 8px;
+}
+.widget-mpris .widget-mpris-title { color: @accent_bright; font-weight: bold; }
+.widget-mpris .widget-mpris-subtitle { color: @fg_dim; }

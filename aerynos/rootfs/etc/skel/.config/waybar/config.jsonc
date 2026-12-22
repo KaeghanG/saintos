@@ -5,24 +5,52 @@
     "spacing": 4,
     "modules-left": ["niri/workspaces", "niri/window"],
     "modules-center": ["clock"],
-    "modules-right": ["tray", "pulseaudio", "network", "cpu", "memory", "battery", "custom/saintos"],
+    "modules-right": ["tray", "custom/updates", "custom/nightlight", "bluetooth", "pulseaudio", "network", "cpu", "memory", "battery", "custom/saintos", "custom/notifications"],
 
     "niri/workspaces": { "format": "{index}" },
     "niri/window": { "max-length": 60 },
     "clock": { "format": "{:%a %b %d  %H:%M}", "tooltip-format": "<tt>{calendar}</tt>" },
-    "cpu": { "format": "CPU {usage}%", "interval": 3 },
-    "memory": { "format": "RAM {percentage}%", "interval": 5 },
-    "battery": { "format": "BAT {capacity}%", "states": { "warning": 25, "critical": 10 } },
+    "cpu": { "format": "CPU {usage}%", "interval": 3, "on-click": "alacritty -e btop" },
+    "memory": { "format": "RAM {percentage}%", "interval": 5, "on-click": "alacritty -e btop" },
+    "battery": { "format": "BAT {capacity}%", "format-charging": "CHG {capacity}%", "states": { "warning": 25, "critical": 10 } },
     "network": {
         "format-wifi": "{essid} {signalStrength}%",
         "format-ethernet": "wired",
         "format-disconnected": "offline",
-        "on-click": "alacritty -e nmtui"
+        "tooltip-format": "{ifname} {ipaddr}",
+        "on-click": "alacritty --class saintos-float -e nmtui"
+    },
+    "bluetooth": {
+        "format": "BT",
+        "format-off": "",
+        "format-disabled": "",
+        "format-connected": "BT {num_connections}",
+        "tooltip-format-connected": "{device_enumerate}",
+        "tooltip-format-enumerate-connected": "{device_alias}",
+        "on-click": "alacritty --class saintos-float -e bluetui"
     },
     "pulseaudio": {
         "format": "VOL {volume}%",
         "format-muted": "muted",
-        "on-click": "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"
+        "on-click": "pavucontrol",
+        "on-click-right": "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle",
+        "on-click-middle": "easyeffects"
+    },
+    // Number of system and Flatpak updates; hidden when there are none. Click to update.
+    "custom/updates": {
+        "exec": "saintctl updates waybar",
+        "return-type": "json",
+        "interval": 900,
+        "signal": 10,
+        "on-click": "alacritty --hold -e saintctl update"
+    },
+    // Night light (warmer screen in the evening). Click to switch it on or off.
+    "custom/nightlight": {
+        "exec": "saintctl nightlight waybar",
+        "return-type": "json",
+        "interval": 60,
+        "signal": 9,
+        "on-click": "saintctl nightlight toggle"
     },
     // SaintOS mode and CPU scheduler. Click for the menu (also Super+P).
     // `saintctl` sends signal 8 after every change so this updates at once.
@@ -33,6 +61,25 @@
         "signal": 8,
         "on-click": "saintctl menu",
         "on-click-right": "alacritty --hold -e saintctl doctor"
+    },
+    // Notification center (swaync). Click for the panel, right-click for do-not-disturb.
+    "custom/notifications": {
+        "exec": "swaync-client --subscribe-waybar",
+        "return-type": "json",
+        "escape": true,
+        "format": "{icon}",
+        "format-icons": {
+            "notification": "\uf0f3 •",
+            "none": "\uf0f3",
+            "dnd-notification": "\uf1f6 •",
+            "dnd-none": "\uf1f6",
+            "inhibited-notification": "\uf0f3 •",
+            "inhibited-none": "\uf0f3",
+            "dnd-inhibited-notification": "\uf1f6 •",
+            "dnd-inhibited-none": "\uf1f6"
+        },
+        "on-click": "swaync-client --toggle-panel --skip-wait",
+        "on-click-right": "swaync-client --toggle-dnd --skip-wait"
     },
     "tray": { "spacing": 8 }
 }

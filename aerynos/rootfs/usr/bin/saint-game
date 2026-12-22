@@ -1,9 +1,21 @@
 #!/bin/bash
 # saint-game: start a game with the SaintOS gaming stack.
-#   Steam launch options:  saint-game %command%
+#   Steam launch options:  saint-game %command%      (saintctl launch-options apply sets this for every game)
 #   Any other game:        saint-game ./game
-# It adds GameMode (which switches SaintOS into Gaming mode while the game runs) and the
-# MangoHud overlay. SAINT_NO_HUD=1 saint-game %command% skips the overlay.
+#
+# What it adds:
+#   - GameMode, which switches SaintOS to Gaming mode and game focus mode while the game runs
+#   - the MangoHud overlay
+#   - on laptops with two GPUs: runs the game on the fast (discrete) GPU
+#   - on NVIDIA: Reflex (lower input lag) and DLSS through Proton
+#
+# Switches, as launch options before saint-game (e.g. SAINT_NO_HUD=1 saint-game %command%) or for every game
+# in ~/.config/saintos/game.conf (KEY=1 lines, same names without SAINT_):
+#   SAINT_NO_HUD=1         no MangoHud overlay
+#   SAINT_NO_DGPU=1        stay on the default GPU
+#   SAINT_DLSS_LATEST=1    newest DLSS model (NVIDIA updates the game's DLSS files: avoid in anti-cheat games)
+#   SAINT_LOWLATENCY=1     Proton-CachyOS low-latency DXVK/VKD3D (costs some FPS; for competitive games)
+#   SAINT_FRAMEGEN=<name>  lsfg-vk frame generation with that profile (install lsfg-vk yourself: lsfg-vk.dev)
 set -u
 
 if [ "$#" -eq 0 ]; then
@@ -11,7 +23,60 @@ if [ "$#" -eq 0 ]; then
     exit 2
 fi
 
-if [ -z "${SAINT_NO_HUD:-}" ] && command -v mangohud >/dev/null 2>&1; then
+# Defaults for every game from ~/.config/saintos/game.conf; a SAINT_ variable already set wins.
+conf="${XDG_CONFIG_HOME:-$HOME/.config}/saintos/game.conf"
+if [ -f "$conf" ]; then
+    while IFS='=' read -r key value; do
+        case "$key" in
+            NO_HUD|NO_DGPU|DLSS_LATEST|LOWLATENCY|FRAMEGEN)
+                var="SAINT_${key}"
+                [ -z "${!var:-}" ] && export "$var=$value"
+                ;;
+        esac
+    done < <(grep -E '^[A-Z_]+=' "$conf")
+fi
+
+# GPUs by PCI vendor: 0x10de NVIDIA, 0x1002 AMD, 0x8086 Intel.
+gpu_vendors() {
+    local d
+    for d in /sys/class/drm/card[0-9]*; do
+        [[ "${d##*/}" =~ ^card[0-9]+$ ]] || continue
+        cat "$d/device/vendor" 2>/dev/null
+    done
+}
+vendors="$(gpu_vendors)"
+gpu_count="$(printf '%s\n' "$vendors" | grep -c .)"
+has_nvidia=0
+printf '%s\n' "$vendors" | grep -qx 0x10de && has_nvidia=1
+
+# Run on the discrete GPU when there are two.
+if [ -z "${SAINT_NO_DGPU:-}" ] && [ "$gpu_count" -ge 2 ]; then
+    if [ "$has_nvidia" = 1 ]; then
+        export __NV_PRIME_RENDER_OFFLOAD=1 __VK_LAYER_NV_optimus=NVIDIA_only __GLX_VENDOR_LIBRARY_NAME=nvidia
+    else
+        export DRI_PRIME=1
+    fi
+fi
+
+# NVIDIA: Reflex and DLSS through dxvk-nvapi in Proton.
+if [ "$has_nvidia" = 1 ]; then
+    export PROTON_ENABLE_NVAPI=1 DXVK_ENABLE_NVAPI=1 DXVK_NVAPI_VKREFLEX=1
+    if [ -n "${SAINT_DLSS_LATEST:-}" ] && [ "${SAINT_DLSS_LATEST}" != 0 ]; then
+        export PROTON_ENABLE_NGX_UPDATER=1 \
+            DXVK_NVAPI_DRS_NGX_DLSS_SR_OVERRIDE=on \
+            DXVK_NVAPI_DRS_NGX_DLSS_SR_OVERRIDE_RENDER_PRESET_SELECTION=render_preset_latest
+    fi
+fi
+
+if [ -n "${SAINT_LOWLATENCY:-}" ] && [ "${SAINT_LOWLATENCY}" != 0 ]; then
+    export PROTON_DXVK_LOWLATENCY=1 PROTON_VKD3D_LOWLATENCY=1
+fi
+
+if [ -n "${SAINT_FRAMEGEN:-}" ] && [ "${SAINT_FRAMEGEN}" != 0 ]; then
+    export LSFGVK_PROFILE="${SAINT_FRAMEGEN}"
+fi
+
+if { [ -z "${SAINT_NO_HUD:-}" ] || [ "${SAINT_NO_HUD}" = 0 ]; } && command -v mangohud >/dev/null 2>&1; then
     set -- mangohud "$@"
 fi
 if command -v gamemoderun >/dev/null 2>&1; then

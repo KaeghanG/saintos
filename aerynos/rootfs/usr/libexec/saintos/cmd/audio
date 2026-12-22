@@ -1,0 +1,74 @@
+#!/bin/bash
+# summary: Sound: pick the output device, fix crackling in Proton games, audio effects
+#
+# saintctl audio                    current output and settings
+# saintctl audio output             pick the output device (speakers, headphones, HDMI...) from a menu
+# saintctl audio crackle-fix on|off steadier sound for Windows games in Proton/Wine (a bigger audio buffer for
+#                                   those games only, about 21 ms). Use it if a game's sound crackles or pops.
+# saintctl audio effects            open EasyEffects: equalizer, bass boost, noise removal for your mic, presets
+#
+# Low-latency audio tweaks for everything are left out on purpose: no measurement shows they help games, and
+# they cause crackling.
+set -uo pipefail
+. /usr/libexec/saintos/lib.sh
+
+FIX="${XDG_CONFIG_HOME:-$HOME/.config}/pipewire/pipewire-pulse.conf.d/90-saintos-wine-crackle.conf"
+
+restart_pulse() { systemctl --user restart pipewire-pulse.service 2>/dev/null || true; }
+
+# Audio outputs as "id<TAB>description", the default one marked with a * after the id.
+sinks() {
+    local def
+    def="$(wpctl inspect @DEFAULT_AUDIO_SINK@ 2>/dev/null | awk -F'"' '/node.name/ { print $2; exit }')"
+    pw-dump 2>/dev/null | jq -r --arg def "$def" '
+        .[] | select(.type == "PipeWire:Interface:Node" and .info.props["media.class"] == "Audio/Sink")
+        | "\(.id)\(if .info.props["node.name"] == $def then "*" else "" end)\t\(.info.props["node.description"] // .info.props["node.name"])"'
+}
+
+case "${1:-status}" in
+    status)
+        echo "Output:      $(sinks | awk -F'\t' '$1 ~ /\*$/ { print $2 }')"
+        echo "Crackle fix: $([ -f "$FIX" ] && echo on || echo off)  (saintctl audio crackle-fix on|off)"
+        echo "Effects:     $(command -v easyeffects >/dev/null && echo "EasyEffects (saintctl audio effects)" || echo "not installed")"
+        ;;
+    output)
+        list="$(sinks)"
+        [ -n "$list" ] || die "no audio outputs found (is PipeWire running?)"
+        sel="$(printf '%s\n' "$list" | awk -F'\t' '{ mark = ($1 ~ /\*$/) ? "  (current)" : ""; print $2 mark }' | saint_dmenu "Sound output")" || true
+        [ -n "$sel" ] || exit 0
+        sel="${sel%  (current)}"
+        id="$(printf '%s\n' "$list" | awk -F'\t' -v d="$sel" '$2 == d { sub(/\*$/, "", $1); print $1; exit }')"
+        [ -n "$id" ] || die "couldn't find '$sel'"
+        wpctl set-default "$id" && saint_notify "Sound output" "$sel"
+        ;;
+    crackle-fix)
+        case "${2:-}" in
+            on)
+                mkdir -p "$(dirname "$FIX")"
+                cat > "$FIX" <<'EOF'
+# SaintOS: steadier sound in Proton/Wine games (the fix Nobara ships). Remove with: saintctl audio crackle-fix off
+pulse.rules = [
+    {
+        matches = [
+            { application.process.binary = "wine64-preloader" }
+            { application.process.binary = "wine-preloader" }
+            { application.process.binary = "~.*\\.exe$" }
+        ]
+        actions = { update-props = { pulse.min.quantum = 1024/48000 } }
+    }
+]
+EOF
+                restart_pulse
+                echo "Crackle fix on. Restart any game that is running."
+                ;;
+            off) rm -f "$FIX"; restart_pulse; echo "Crackle fix off." ;;
+            *) die "use: saintctl audio crackle-fix on|off" ;;
+        esac
+        ;;
+    effects)
+        command -v easyeffects >/dev/null 2>&1 || die "EasyEffects isn't installed"
+        setsid -f easyeffects >/dev/null 2>&1
+        ;;
+    -h|--help|help) sed -n '3,12p' "$0" | sed 's/^# \{0,1\}//' ;;
+    *) sed -n '3,12p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+esac

@@ -1,0 +1,22 @@
+#!/bin/bash
+# summary: Lock the screen (Super+Alt+L)
+#
+# saintctl lock              lock now
+# saintctl lock --at-login   lock only if the installer set up "start the desktop locked"
+#                            (~/.config/saintos/lock-at-login); Niri runs this at startup
+set -uo pipefail
+. /usr/libexec/saintos/lib.sh
+
+if [ "${1:-}" = "--at-login" ]; then
+    [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/saintos/lock-at-login" ] || exit 0
+fi
+if [ -e /etc/saintos/live-session ]; then
+    [ "${1:-}" = "--at-login" ] && exit 0
+    saint_notify "Screen lock is off in the live session" "The live user has no password, so a locked screen couldn't be unlocked."
+    exit 0
+fi
+pgrep -x -u "$(id -u)" hyprlock >/dev/null && exit 0
+if [ "${1:-}" = "--at-login" ]; then
+    exec hyprlock --immediate-render
+fi
+exec hyprlock
