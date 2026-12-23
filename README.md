@@ -160,7 +160,7 @@ After that, keyboard, mouse, RAM, fan and GPU lights take the theme's accent col
 
 ### Stained glass that moves
 
-New windows gather out of panes of glass in the theme's colors, from the middle outward; closing ones flare into glass pane by pane and sink away (Niri custom shaders, `saintctl theme glass off` for Niri's own). The boot splash fills the rose window with light as the system boots, like the lock screen when it locks.
+New windows grow in quickly with a brief glint of colored light through panes of glass in the theme's colors, clearing from the middle outward; closing ones shrink a little and fade with the glass showing through. Both are eased and short (240 ms open, 170 ms close), so a window never seems to hang (Niri custom shaders, `saintctl theme glass off` for Niri's own). The boot splash fills the rose window with light as the system boots.
 
 ### Seasons
 
@@ -179,7 +179,7 @@ A pack is checked before anything is unpacked: plain files with known names only
 
 ### The lock screen and the fetch
 
-The lock screen's rose window lives: when you lock, it fills with light from its heart outward, then a beam of light turns slowly around the glass. Below it: the light outside and your battery. `fastfetch` (or `neofetch`) shows the rose window as pixel art in your theme's colors, with your session and the light.
+The lock screen fades in smoothly over your desktop with the rose window fully lit above the clock (a still picture: nothing on the lock screen ticks or steps). Below it: the light outside and your battery. `fastfetch` (or `neofetch`) shows the rose window as pixel art in your theme's colors, with your session and the light.
 
 ### Couch mode
 
@@ -294,7 +294,7 @@ Known issues:
 - [x] Gjallarhorn, the game launcher, built in
 - [x] New SaintOS artwork (Stained Glass)
 - [x] Cathedral light: Stained Glass follows sunrise and sunset
-- [x] Sanctuary mode, RGB in the theme's colors, a living lock screen, rose-window fetch art
+- [x] Sanctuary mode, RGB in the theme's colors, a rose-window lock screen, rose-window fetch art
 - [x] Stained-glass window animations, a boot splash that fills with light, seasons, rice packs
 - [x] Shader warm-up: Steam compiles shaders on every core at idle priority, NVIDIA keeps them
 

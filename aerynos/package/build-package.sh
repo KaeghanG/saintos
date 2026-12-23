@@ -78,7 +78,12 @@ EXTRA="${SAINTOS_EXTRA_STONES:-/var/cache/saintos/extra-stones}"
 extra=("${EXTRA}"/*.stone)
 if [ ${#extra[@]} -gt 0 ]; then
     echo ">>> Adding ${#extra[@]} SaintOS package build(s) from ${EXTRA}: $(cd "${EXTRA}" && echo *.stone)"
-    cp "${extra[@]}" "${REPO}/"
+    # The update channel is a GitHub release, and GitHub renames uploaded files with other characters (a ~ in a
+    # version, as in gjallarhorn-0.1.0~git...), so the index would name a file that isn't there. The file name is
+    # only where the index points: moss reads the package's name and version from inside it.
+    for f in "${extra[@]}"; do
+        cp "$f" "${REPO}/$(basename "$f" | tr -c 'A-Za-z0-9._\n-' '.')"
+    done
 fi
 moss index -i "${REPO}"
 ls -l "${REPO}"

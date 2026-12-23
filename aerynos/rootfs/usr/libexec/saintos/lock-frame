@@ -1,20 +1,13 @@
 #!/bin/bash
-# The living lock screen: hyprlock asks every 2 seconds which picture to show.
-#   lock-frame FRAMES_DIR EMBLEM
-# With a theme's lock/ frames (Stained Glass has them): the window fills with light for the first moments after
-# locking (fill-NN.png), then a beam of light turns slowly around it (beam-NN.png). Otherwise: the emblem.
-frames="${1:-none}" emblem="${2:-}"
-if [ -d "$frames" ] && [ -f "$frames/fill-00.png" ]; then
-    t="$(ps -o etimes= -C hyprlock 2>/dev/null | sort -n | tail -n 1 | tr -dc 0-9)"
-    t=$(( ${t:-0} / 2 ))
-    fills=$(ls "$frames"/fill-*.png 2>/dev/null | wc -l)
-    beams=$(ls "$frames"/beam-*.png 2>/dev/null | wc -l)
-    if [ "$t" -lt "$fills" ] || [ "$beams" = 0 ]; then
-        n=$t; [ "$n" -lt "$fills" ] || n=$(( fills - 1 ))
-        printf '%s/fill-%02d.png' "$frames" "$n"
-    else
-        printf '%s/beam-%02d.png' "$frames" $(( (t - fills) % beams ))
-    fi
-else
-    printf '%s' "$emblem"
+# The lock screen's picture:   lock-frame FRAMES_DIR EMBLEM
+# With a theme's lock/ frames (Stained Glass has them): the rose window fully lit, its last fill-NN.png. Otherwise:
+# the emblem. Always the same still picture: hyprlock can't cross-fade an image, so frames swapped every few seconds
+# looked like a ticking clock. saintctl theme writes this picture into the lock screen's colors as $emblem; this
+# stays for hyprlock.conf files from before that still ask it every few seconds (and now always get that picture).
+frames="${1:-none}" emblem="${2:-}" pic=""
+if [ -d "$frames" ]; then
+    for f in "$frames"/fill-*.png; do
+        if [ -f "$f" ]; then pic="$f"; fi
+    done
 fi
+printf '%s' "${pic:-$emblem}"

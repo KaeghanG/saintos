@@ -11,7 +11,12 @@ port 1, and for the next-to-Windows test an empty 80 GB disk on port 2. SSH to t
 
 ```
 VBoxManage modifyvm saintos-test --natpf1 "ssh,tcp,127.0.0.1,2226,,22"
+VBoxManage modifyvm saintos-test --nat-localhostreachable1 on
 ```
+
+The second line matters for a VM made with VirtualBox 7: its NAT no longer reaches the host's own 127.0.0.1 through
+10.0.2.2 by default, so `curl 10.0.2.2:8765/...` (serve.py) fails with "Could not connect" and the scripts never
+start. A second test VM needs its own SSH port (2227, say): `SAINTOS_VMTEST_PORT=2227 vmtest/installed.sh ...`.
 
 A credentials file outside the repo with two lines, `user:NAME` and `password:SECRET`, for the test user.
 

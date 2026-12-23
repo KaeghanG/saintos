@@ -306,6 +306,10 @@ screenshot-path "~/Pictures/Screenshots/Screenshot from %Y-%m-%d %H-%M-%S.png"
 // Animation settings.
 // The wiki explains how to configure individual animations:
 // https://niri-wm.github.io/niri/Configuration:-Animations
+// SaintOS: window open and close come from saintos-theme.kdl (included at the end): the stained-glass ones, eased
+// (240 ms open, 170 ms close), or Niri's own with `saintctl theme glass off`. Workspace switches, scrolling, moving
+// and resizing windows and the overview keep Niri's critically damped springs: they follow your touchpad's speed and
+// settle without bouncing. To change open or close here, put the animations block after the include lines.
 animations {
     // Uncomment to turn off all animations.
     // off

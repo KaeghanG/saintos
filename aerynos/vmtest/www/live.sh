@@ -149,22 +149,23 @@ sed 's/\x1b\[[0-9;]*m//g' /tmp/fetch.ansi | head -24
 grep -c "48;2;" /tmp/fetch.ansi | sed 's/^/truecolor half-block rows: /'
 command -v neofetch || bash -ic 'type neofetch' 2>&1 | head -1
 
-h "living lock screen"
-grep lockframes ~/.config/hypr/saintos-theme.conf
+h "lock screen (a still picture, eased fades)"
+grep -E '^\$(emblem|lockframes)' ~/.config/hypr/saintos-theme.conf
+echo "image reloads in hyprlock.conf (expect 0): $(grep -c reload_time ~/.config/hypr/hyprlock.conf)"
 /usr/libexec/saintos/lock-frame "$(sed -n 's/^\$lockframes = //p' ~/.config/hypr/saintos-theme.conf)" x; echo
 echo "info: [$(/usr/libexec/saintos/lock-info)]"
 
 h "stained-glass window animations"
 grep -c custom-shader ~/.config/niri/saintos-theme.kdl
-printf '\nanimations {\n    slowdown 14.0\n}\n' >> ~/.config/niri/config.kdl; sleep 2
+printf '\nanimations {\n    slowdown 30.0\n}\n' >> ~/.config/niri/config.kdl; sleep 2   # open 240 ms -> 7.2 s, close 170 ms -> 5.1 s
 alacritty --class glass-test -e sleep 60 & sleep 1.6
 grim /tmp/glass-open.png && curl -s -T /tmp/glass-open.png http://10.0.2.2:8765/results/glass-open.png
-sleep 6; niri msg action close-window; sleep 1.2
+sleep 7; niri msg action close-window; sleep 1.2
 grim /tmp/glass-close.png && curl -s -T /tmp/glass-close.png http://10.0.2.2:8765/results/glass-close.png
 sleep 5; python3 - <<'PY'
 import os
 p = os.path.expanduser("~/.config/niri/config.kdl")
-s = open(p).read().replace("\nanimations {\n    slowdown 14.0\n}\n", "")
+s = open(p).read().replace("\nanimations {\n    slowdown 30.0\n}\n", "")
 open(p, "w").write(s)
 PY
 journalctl --user -b --no-pager 2>/dev/null | grep -iE "shader" | tail -5

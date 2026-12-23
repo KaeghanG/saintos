@@ -30,6 +30,10 @@ h() { echo; echo "=== $*"; }
 ok() { local n="$1"; shift; if eval "$@" >/dev/null 2>&1; then echo "PASS $n"; P=$((P + 1)); else echo "FAIL $n   ($*)"; F=$((F + 1)); fi; }
 kv() { sed -n "s/^$2=//p" <<< "$1" | head -n 1; }
 HOST=http://10.0.2.2:8765
+# The channel the update tests follow: the host's test repository, or another URL pattern (%s = channel), such as
+# the real one on GitHub: https://github.com/KaeghanG/saintos/releases/download/repo-%s
+REPO="${2:-$HOST/repo-%s}"
+repo_url() { printf '%s\n' "$REPO" | sed "s/%s/$1/"; }
 # Services that must stay as the installer left them through updates (moss's presets trigger once undid them all).
 enabled() { [ "$(systemctl ${2:+$2} is-enabled "$1" 2>/dev/null)" = enabled ]; }
 units_as_installed() {
@@ -135,9 +139,9 @@ update() {
     cat /usr/share/saintos/build-info 2>/dev/null || echo "(no build-info yet)"
 
     h "point the channel at the host's test repository"
-    printf '%s\n' "CHANNEL=testing" "REPO_URL=$HOST/repo-%s" | sudo tee /etc/saintos/update.conf
+    printf '%s\n' "CHANNEL=testing" "REPO_URL=$REPO" | sudo tee /etc/saintos/update.conf
     chk="$(/usr/libexec/saintos/update-channel check)"; echo "$chk"
-    want="$(curl -fsS "$HOST/repo-testing/latest.txt" | sed -n 's/^RELEASE=//p')"
+    want="$(curl -fsSL "$(repo_url testing)/latest.txt" | sed -n 's/^RELEASE=//p')"
     # ACTION=add the first time; none when an earlier run already added the online repository (REPO=on)
     ok channel-sees-newer '[ "$(kv "$chk" STATE)" = newer ] && { [ "$(kv "$chk" ACTION)" = add ] || { [ "$(kv "$chk" ACTION)" = none ] && [ "$(kv "$chk" REPO)" = on ]; }; }'
     saintctl update status
@@ -170,7 +174,7 @@ update() {
     saintctl update channel off; rc=$?
     ok channel-off-refused '[ $rc != 0 ]'
     ok still-testing 'grep -qx CHANNEL=testing /etc/saintos/update.conf'
-    printf '%s\n' "CHANNEL=testing" "REPO_URL=$HOST/repo-%s" | sudo tee /etc/saintos/update.conf >/dev/null
+    printf '%s\n' "CHANNEL=testing" "REPO_URL=$REPO" | sudo tee /etc/saintos/update.conf >/dev/null
     chk="$(/usr/libexec/saintos/update-channel check)"
     ok back-to-same '[ "$(kv "$chk" STATE)" = same ]'
 
@@ -227,7 +231,7 @@ after_windows() {
 after_reboot() {
     h "the updated system after a reboot"
     uname -r; cat /usr/share/saintos/build-info
-    want="$(curl -fsS "$HOST/repo-testing/latest.txt" | sed -n 's/^RELEASE=//p')"
+    want="$(curl -fsSL "$(repo_url testing)/latest.txt" | sed -n 's/^RELEASE=//p')"
     ok boots-updated '[ "$(sed -n "s/^RELEASE=//p" /usr/share/saintos/build-info)" = "$want" ]'
     systemctl --failed --no-legend --plain
     ok no-failed-system-units '[ -z "$(systemctl --failed --no-legend --plain)" ]'

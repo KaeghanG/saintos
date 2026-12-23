@@ -1,6 +1,8 @@
 #!/bin/bash
 # Run the installed-system tests over SSH (the VM's port 22 forwarded to the host's 127.0.0.1:2226):
 #   vmtest/installed.sh CREDENTIALS health | update | after-reboot | dualboot | after-windows | bench-TAG
+#   vmtest/installed.sh CREDENTIALS update|after-reboot URL   the update tests against another channel URL
+#       pattern (%s = channel), e.g. https://github.com/KaeghanG/saintos/releases/download/repo-%s
 #   vmtest/installed.sh CREDENTIALS reboot | restart-windows   (sudo systemctl reboot / saintctl windows restart)
 #   vmtest/installed.sh CREDENTIALS soak MINUTES       starts the soak test in the background and returns
 #   vmtest/installed.sh CREDENTIALS ssh 'command'      anything else, as the test user
@@ -23,7 +25,7 @@ case "$part" in
         [ -s "$r" ] && echo "bench-${part#bench-}.txt arrived" || { echo "no bench-${part#bench-}.txt within 20 minutes"; exit 1; } ;;
     health|update|after-reboot|dualboot|after-windows)
         "${SCP[@]}" "$V/www/installed-test.sh" "$u@127.0.0.1:installed-test.sh" || exit 1
-        pw | "${SSH[@]}" "bash installed-test.sh $part" ;;
+        pw | "${SSH[@]}" "bash installed-test.sh $part ${3:+'$3'}" ;;
     soak)
         "${SCP[@]}" "$V/www/soak.sh" "$u@127.0.0.1:soak.sh" || exit 1
         "${SSH[@]}" "nohup bash soak.sh ${3:-120} > /dev/null 2>&1 < /dev/null & echo soak started for ${3:-120} minutes" ;;

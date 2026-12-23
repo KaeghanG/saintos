@@ -106,6 +106,12 @@ ok missing-latest-refused '[ $rc != 0 ] && grep -q "no latest.txt" <<< "$out"'
 out="$(bash "$P" "$T/r2" "Stable!" 2>&1)"; rc=$?
 ok bad-channel-name '[ $rc != 0 ] && grep -q "bad channel name" <<< "$out"'
 
+echo "== a file name GitHub would change"
+build "$T/tilde" 2612230400 "gjallarhorn-0.1.0~git.1-1-1-x86_64.stone"
+: > "$LOG"
+out="$(bash "$P" "$T/tilde" testing 2>&1)"; rc=$?
+ok unsafe-name-refused '[ $rc != 0 ] && grep -q "GitHub would rename" <<< "$out" && ! grep -q upload "$LOG"'
+
 echo "== promote testing to stable"
 out="$(bash "$P" --promote testing stable 2>&1)"; rc=$?; echo "$out"
 ok promote-works '[ $rc = 0 ] && [ -f "$G/repo-stable/latest.txt" ]'

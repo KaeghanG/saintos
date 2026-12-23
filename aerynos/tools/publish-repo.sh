@@ -42,6 +42,11 @@ publish() {
     for f in stone.index latest.txt SHA256SUMS; do [ -f "$dir/$f" ] || die "$dir has no $f (make it with tools/release-repo.sh)"; done
     (cd "$dir" && sha256sum -c --quiet SHA256SUMS) || die "$dir doesn't match its SHA256SUMS"
     grep -q '^RELEASE=[0-9]' "$dir/latest.txt" || die "$dir/latest.txt has no RELEASE"
+    # GitHub renames uploads with other characters (a ~, a space...): the index would then name a missing file.
+    for f in "$dir"/*.stone; do
+        [[ "$(basename "$f")" =~ ^[A-Za-z0-9._-]+$ ]] \
+            || die "$(basename "$f"): GitHub would rename this file (only letters, digits, . _ - stay), so the index would point at nothing. Build the folder again with package/build-package.sh, which gives packages safe names"
+    done
     local new_rel have_rel
     new_rel="$(sed -n 's/^RELEASE=\([0-9]\{1,18\}\)$/\1/p' "$dir/latest.txt" | head -n 1)"
     have_rel="$(channel_release "$ch")" || exit 1

@@ -1,7 +1,8 @@
 #!/bin/bash
 # SaintOS's config files, checked the way the system will read them: JSON and JSONC (Waybar), TOML, XML, udev rules
 # (udevadm verify), systemd units (systemd-analyze verify, system and user), sysctl keys that exist in this kernel,
-# and every script's #! line pointing at an interpreter the image has.
+# every script's #! line pointing at an interpreter the image has, and what saintctl theme writes (Niri's include with
+# niri validate and the glass shaders with glslangValidator when they are here, and the lock screen).
 set -u
 . "$(dirname "$0")/lib.sh"
 command -v python3 >/dev/null || skip "no python3"
@@ -192,5 +193,79 @@ for f in usr/bin/* usr/libexec/saintos/cmd/*; do
 done
 [ -n "$badhelp" ] && echo "  help text runs past the comment header:$badhelp"
 ok help-ranges-stay-in-header '[ -z "$badhelp" ]'
+
+echo "== saintctl theme: Niri's include (glass on and off, eased, valid), the glass shaders compile, a still lock screen"
+TH="$T/theme"; mkdir -p "$TH/home/.config/saintos" "$TH/home/.config/niri" "$TH/home/.config/hypr"
+copy_tool usr/libexec/saintos/cmd/theme "$TH/theme" -e "s|/usr/libexec/saintos|$ROOTFS/usr/libexec/saintos|g" \
+    -e "s|/usr/share/saintos|$ROOTFS/usr/share/saintos|g"
+printf 'LIGHT=off\nSEASONS=off\n' > "$TH/home/.config/saintos/light.conf"   # the same output at any hour and season
+th() { HOME="$TH/home" XDG_DATA_HOME="$TH/home/.local/share" XDG_STATE_HOME="$TH/state" "$TH/theme" "$@" > /dev/null 2> "$TH/err"; }
+K="$TH/home/.config/niri/saintos-theme.kdl" H="$TH/home/.config/hypr/saintos-theme.conf"
+cp etc/skel/.config/niri/config.kdl "$TH/home/.config/niri/config.kdl"; : > "$TH/home/.config/niri/saintos-outputs.kdl"
+cp etc/skel/.config/hypr/hyprlock.conf "$TH/home/.config/hypr/hyprlock.conf"
+th set stained-glass --home "$TH/home" --no-reload; rc=$?
+[ -s "$TH/err" ] && sed 's/^/  /' "$TH/err"
+ok theme-renders '[ $rc = 0 ] && [ ! -s "$TH/err" ] && ! grep -qE "@[A-Z][A-Z0-9_]*@" "$K" "$H"'
+ok glass-on-two-shaders '[ "$(grep -c custom-shader "$K")" = 2 ]'
+# Eased and quick: no linear curve, open at most 300 ms, close at most 200 ms.
+ok glass-eased-and-quick '! grep -q "curve \"linear\"" "$K" && awk "/window-open/ { w = \"o\" } /window-close/ { w = \"c\" }
+    /duration-ms/ { if ((w == \"o\" && \$2 > 300) || (w == \"c\" && \$2 > 200)) bad = 1 } END { exit bad }" "$K"'
+if command -v niri >/dev/null; then
+    ok niri-validates-glass-on 'niri validate -c "$TH/home/.config/niri/config.kdl" >/dev/null 2>&1'
+else echo "  (no niri here to validate the config)"; fi
+if command -v glslangValidator >/dev/null; then   # each shader the way Niri builds it: its prelude, the shader, main()
+    mapfile -t frags < <(python3 - "$K" "$TH" <<'PY'
+import re, sys
+kdl, out = open(sys.argv[1], encoding="utf-8").read(), sys.argv[2]
+pre = "#version 100\nprecision highp float;\nvarying vec2 niri_v_coords;\nuniform vec2 niri_size;\nuniform mat3 niri_input_to_geo;\n" \
+      "uniform vec2 niri_geo_size;\nuniform sampler2D niri_tex;\nuniform mat3 niri_geo_to_tex;\nuniform float niri_progress;\n" \
+      "uniform float niri_clamped_progress;\nuniform float niri_random_seed;\nuniform float niri_alpha;\nuniform float niri_scale;\n"
+for name, src in re.findall(r'(window-open|window-close) \{[^{}]*?custom-shader r#"(.*?)"#', kdl, re.S):
+    fn = "open_color" if name == "window-open" else "close_color"
+    main = "\nvoid main() {\n    vec3 coords_geo = niri_input_to_geo * vec3(niri_v_coords, 1.0);\n" \
+           "    gl_FragColor = %s(coords_geo, vec3(niri_geo_size, 1.0)) * niri_alpha;\n}\n" % fn
+    open(f"{out}/{name}.frag", "w", encoding="utf-8").write(pre + src + main)
+    print(f"{out}/{name}.frag")
+PY
+)
+    badglsl=""
+    for f in "${frags[@]}"; do glslangValidator "$f" > "$f.log" 2>&1 || { badglsl+=" $(basename "$f")"; sed 's/^/  /' "$f.log"; }; done
+    ok glass-shaders-compile '[ ${#frags[@]} = 2 ] && [ -z "$badglsl" ]'
+else echo "  (no glslangValidator here to compile the shaders)"; fi
+th glass off
+ok glass-off-niri-own '[ "$(grep -c custom-shader "$K")" = 0 ] && [ -e "$TH/home/.config/saintos/glass-off" ]'
+if command -v niri >/dev/null; then
+    ok niri-validates-glass-off 'niri validate -c "$TH/home/.config/niri/config.kdl" >/dev/null 2>&1'
+fi
+th glass on
+ok glass-back-on '[ "$(grep -c custom-shader "$K")" = 2 ] && [ ! -e "$TH/home/.config/saintos/glass-off" ]'
+# The lock screen: one still picture (the rose window fully lit), no image swapped on a timer; whole-number hyprlock
+# animation speeds (it drops fractions) with curves that exist.
+lit="$(find usr/share/saintos/themes/stained-glass/lock -name 'fill-*.png' | sort | tail -n 1)"
+img="$(sed -n 's/^\$emblem = //p' "$H")"
+echo "  lock picture: ${img#"$ROOTFS"/} (the last fill frame: ${lit:-none})"
+ok lock-image-is-lit-window '[ -n "$lit" ] && [ "$img" = "$ROOTFS/$lit" ] && [ -f "$img" ]'
+ok lock-frame-gives-the-same '[ "$(bash usr/libexec/saintos/lock-frame "$(sed -n "s/^\$lockframes = //p" "$H")" x)" = "$img" ] \
+    && [ "$(bash usr/libexec/saintos/lock-frame none /e.png)" = /e.png ]'
+ok lock-screen-still '! grep -qE "^[[:space:]]*reload_(time|cmd)" etc/skel/.config/hypr/hyprlock.conf \
+    && grep -qE "^[[:space:]]*path = \\\$emblem" etc/skel/.config/hypr/hyprlock.conf'
+badanim="$(awk -F'[=,]' '/^[[:space:]]*bezier =/ { gsub(/ /, "", $2); b[$2] = 1 }
+    /^[[:space:]]*animation =/ { gsub(/ /, "", $4); gsub(/ /, "", $5)
+        if ($4 !~ /^[0-9]+$/ || !($5 in b || $5 == "linear" || $5 == "default")) print $0 }' "$H")"
+[ -n "$badanim" ] && echo "  $badanim"
+ok lock-animations-sane '[ -z "$badanim" ] && grep -q "animation = fadeIn" "$H" \
+    && ! grep -qE "^[[:space:]]*animation = " etc/skel/.config/hypr/hyprlock.conf'
+
+echo "== saintctl theme: an update's new templates reach a home at the next login or light tick"
+D="$TH/state/saintos/templates-drawn"
+ok templates-drawn-recorded '[ -s "$D" ]'
+th light tick   # the first tick notes the light it has seen (Stained Glass has lights): later ones only compare
+: > "$K"; th light tick
+ok tick-keeps-when-unchanged '[ ! -s "$K" ]'
+echo old > "$D"; th light tick
+ok tick-redraws-after-update '[ "$(grep -c custom-shader "$K")" = 2 ] && [ "$(cat "$D")" != old ]'
+mkdir -p "$TH/bin"; printf '#!/bin/sh\nexit 0\n' > "$TH/bin/swaybg"; chmod +x "$TH/bin/swaybg"   # the wallpaper, stubbed
+: > "$K"; : > "$H"; echo old > "$D"; PATH="$TH/bin:$PATH" th wallpaper
+ok login-redraws-after-update '[ "$(grep -c custom-shader "$K")" = 2 ] && grep -q "animation = fadeIn" "$H"'
 
 finish

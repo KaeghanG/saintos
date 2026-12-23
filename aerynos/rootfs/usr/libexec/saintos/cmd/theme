@@ -147,8 +147,13 @@ load_theme() {
     fi
     V[EMBLEM_PATH]="$dir/${V[EMBLEM]:-emblem.png}"
     [ -f "${V[EMBLEM_PATH]}" ] || V[EMBLEM_PATH]="$SYS_THEMES/$DEFAULT_THEME/emblem.png"
-    V[LOCK_FRAMES_PATH]=none   # the living lock screen's frames (lock-frame), when the theme has them
+    V[LOCK_FRAMES_PATH]=none   # the theme's lock frames, when it has them (for older hyprlock.conf files: lock-frame)
     [ -f "$dir/lock/fill-00.png" ] && V[LOCK_FRAMES_PATH]="$dir/lock"
+    # The lock screen's picture, still: the rose window fully lit (the last lock/fill-NN.png), or the emblem.
+    V[LOCK_IMAGE_PATH]="${V[EMBLEM_PATH]}"
+    for k in "$dir"/lock/fill-*.png; do
+        if [ -f "$k" ]; then V[LOCK_IMAGE_PATH]="$k"; fi
+    done
     for k in BG FG ACCENT SECOND URGENT; do
         [ -n "${V[$k]:-}" ] || die "theme $id has no $k color"
     done
@@ -424,6 +429,12 @@ light_key() {
     else printf '%s %s\n' "$PHASE" "$SEASON"; fi
 }
 
+# What a home's theme files were drawn from: SaintOS's build and its templates. saintctl update only replaces /usr, so
+# when it brings new templates (window animations, the lock screen), a home's files are drawn again from them at the
+# next login (saintctl theme wallpaper) or light tick, instead of waiting for the light or the season to change.
+templates_key() { { cat /usr/share/saintos/build-info "$TEMPLATES"/* 2>/dev/null || true; } | cksum | cut -d' ' -f1; }
+templates_stale() { [ "$(templates_key)" != "$(cat "$(light_state)/templates-drawn" 2>/dev/null || true)" ]; }
+
 write_theme() {
     local id="$1" dir c="$HOME_DIR/.config"
     dir="$(theme_dir "$id")" || die "no theme '$id' (see: saintctl theme list)"
@@ -455,6 +466,7 @@ write_theme() {
     light_label > "$(light_state)/light-label"
     light_key > "$(light_state)/light-drawn"
     printf '%s\n' "$SEASON" > "$(light_state)/season-shown"
+    templates_key > "$(light_state)/templates-drawn"
     # RGB lights follow (saintctl rgb), in the background: finding the devices takes a few seconds.
     if [ -f "$c/saintos/rgb-on" ] && [ "$HOME_DIR" = "$HOME" ]; then
         setsid -f /usr/libexec/saintos/cmd/rgb apply >/dev/null 2>&1 || true
@@ -558,14 +570,17 @@ case "$cmd" in
         ;;
     wallpaper)   # at login: the light outside and the season now, then the wallpaper
         dir="$(theme_dir "$(current_id)")" || dir=""
+        redraw=""
         if [ -n "$dir" ] && { has_lights "$dir" || has_seasons "$dir"; }; then
             light_show; SEASON="$(season_now)"
             if [ "$(light_key)" != "$(cat "$(light_state)/light-drawn" 2>/dev/null || true)" ] \
                 || [ ! -e "$HOME_DIR/.config/saintos/wallpaper" ]; then
-                ( write_theme "$(current_id)" ) || true
+                redraw=1
             fi
             mkdir -p "$(light_state)"; light_key > "$(light_state)/light-seen"
         fi
+        if [ -n "$dir" ] && templates_stale; then redraw=1; fi   # an update brought new templates
+        if [ -n "$redraw" ]; then ( write_theme "$(current_id)" ) || true; fi
         start_wallpaper
         ;;
     light)
@@ -623,13 +638,16 @@ case "$cmd" in
                 done
                 exec "$0" light tick --force
                 ;;
-            tick)   # saintos-light.timer, every 5 minutes: redraw only when the light, a fade's step or the season changes
+            tick)   # saintos-light.timer, every 5 minutes: redraw only when the light, a fade's step, the season or
+                    # SaintOS's templates (an update) change
                 [ -f "${XDG_RUNTIME_DIR:-/tmp}/saintos/sanctuary" ] && exit 0   # Sanctuary holds it; leaving catches up
                 dir="$(theme_dir "$(current_id)")" || exit 0
-                has_lights "$dir" || has_seasons "$dir" || exit 0
+                stale=""; if templates_stale; then stale=1; fi
+                has_lights "$dir" || has_seasons "$dir" || [ -n "$stale" ] || exit 0
                 light_show; SEASON="$(season_now)"
                 has_lights "$dir" || { PHASE=day; MIX_TO=""; MIX_STEP=0; }
-                [ "${1:-}" = --force ] || [ "$(light_key)" != "$(cat "$(light_state)/light-seen" 2>/dev/null || true)" ] || exit 0
+                [ "${1:-}" = --force ] || [ -n "$stale" ] \
+                    || [ "$(light_key)" != "$(cat "$(light_state)/light-seen" 2>/dev/null || true)" ] || exit 0
                 mkdir -p "$(light_state)"; light_key > "$(light_state)/light-seen"
                 write_theme "$(current_id)"; reload_desktop quiet
                 ;;
