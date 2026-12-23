@@ -60,7 +60,14 @@ tooltip label { color: @fg; }
 }
 #custom-saintos.gaming { color: @bg; background: @accent; }
 #custom-saintos.omega { color: @bg; background-color: @accent; background-image: linear-gradient(90deg, @accent, @second); font-weight: bold; }
+#custom-saintos.divine { color: @bg; background-color: @warn; background-image: linear-gradient(90deg, @second, @warn, @accent); font-weight: bold; box-shadow: 0 0 6px alpha(@warn, 0.55); }
 #custom-saintos.battery { color: @ok; background: alpha(@ok, 0.15); }
+
+/* The mode dropdown (click the mode button) */
+menu { background: @bg_alt; border: 1px solid alpha(@accent, 0.5); border-radius: 8px; padding: 4px; }
+menu menuitem { padding: 5px 12px; border-radius: 6px; color: @fg; }
+menu menuitem:hover { background: alpha(@accent, 0.28); }
+menu separator { background: alpha(@accent, 0.25); min-height: 1px; margin: 4px 6px; }
 
 #pulseaudio.muted { color: @fg_dim; }
 #network.disconnected { color: @urgent; }

@@ -82,6 +82,7 @@ More commands, each with its own `--help`:
 | `saintctl kernel` | List kernels, install the speed kernel (saintos), lts or gaming, pick which one boots |
 | `saintctl game`, `saintctl tune` | Per-game profiles; benchmark the CPU schedulers in a game and keep the winner |
 | `saintctl omega` | Omega mode status, and the opt-in VM mitigation switch |
+| `saintctl divine` | Divine mode: Omega plus a GPU overclock tuned on your own NVIDIA GPU (`tune`, `reset`) |
 | `saintctl proton`, `saintctl protondb`, `saintctl launch-options` | GE-Proton and Proton-CachyOS; a game's ProtonDB rating; Steam launch options for every game at once |
 | `saintctl vrr`, `saintctl nightlight`, `saintctl audio`, `saintctl controller` | Variable refresh rate; warmer screen at night; sound output and the Proton crackle fix; controllers and battery levels |
 | `saintctl apps`, `saintctl devpack` | Popular apps from Flathub; developer tools (containers, distrobox, editors, lazygit, GitHub CLI) |
@@ -89,10 +90,13 @@ More commands, each with its own `--help`:
 
 | Mode | Power profile | CPU scheduler |
 |---|---|---|
+| Divine | performance | as Omega, plus the tuned GPU overclock in games |
 | Omega | performance | `scx_flash`, performance (or the game's own) |
 | Gaming | performance | `scx_flash`, performance |
 | Balanced | balanced | kernel EEVDF |
 | Battery | power-saver | `scx_lavd`, powersave |
+
+Click the mode button on the bar for a dropdown of the modes; right-click it (or Super+P) for every SaintOS option.
 
 Steam launch options: `saint-game %command%` adds GameMode (and so Gaming mode) plus the MangoHud overlay; `SAINT_NO_HUD=1 saint-game %command%` skips the overlay. `Right Shift+F12` hides the overlay, `Left Shift+F1` cycles the FPS limit.
 
@@ -105,6 +109,8 @@ Omega is Gaming mode with everything else pushed out of the way:
 - Background services get a quarter of their usual CPU and disk share while Omega is on, and update checks wait
 - Notifications are held (do not disturb)
 - Games start with Proton's low-latency DXVK and VKD3D (`SAINT_LOWLATENCY`): less input lag, a few percent fewer frames
+
+**Divine** is Omega plus a GPU overclock found on your own card (NVIDIA, plugged in). Laptops can't raise the GPU's power limit, but they can raise its clocks: the GPU then runs faster at the same power and heat, a few percent to about 10% in GPU-heavy games depending on the chip. `saintctl divine tune`, then play a demanding game for about 20 minutes: every 90 seconds the core clock goes up 50 MHz (to +300 at most), then memory 200 MHz at a time (to +1000). A GPU error in the kernel log, or the game crashing just after a step, backs that one off; what's kept is a step below the highest that ran clean, and a game that ends early hands on to the next one. The overclock is on only while a game runs and the charger is in. It goes back to stock after a driver update until you tune again, and lowers itself a step if errors show up later. The CPU side is Omega's: laptop CPUs like the i7-13620H are locked.
 
 Each game can have a profile, kept in `~/.config/saintos/games/<id>.conf`. The ID is the Steam app ID, or the program's name for other games. A profile can hold any `SAINT_` switch from `saint-game --help`. It can also set `MODE=omega`, a CPU scheduler (`SCHED=lavd`) and extra environment variables (`ENV="A=1 B=2"`). Steam launch options win over the profile, and the profile wins over `~/.config/saintos/game.conf`.
 

@@ -25,7 +25,7 @@ on() {
     pgrep -x -u "$(id -u)" waybar >/dev/null && bar=1
     printf 'mode=%s\nbar=%s\nsince=%s\n' "${prev:-balanced}" "$bar" "$(date +%s)" > "$STATE"
     saint_notify "Sanctuary" "Quiet until you press Super+Shift+S again."   # before do not disturb starts
-    [ "${prev:-}" = omega ] || saintctl mode omega --quiet >/dev/null 2>&1
+    case "${prev:-}" in omega|divine) ;; *) saintctl mode omega --quiet ;; esac >/dev/null 2>&1
     [ "$bar" = 1 ] && pkill -x -u "$(id -u)" waybar
     pkill -STOP -u "$(id -u)" -f "$SHADERS" 2>/dev/null
     echo "Sanctuary on (Super+Shift+S again to leave)."
@@ -38,7 +38,7 @@ off() {
     mins=$(( ($(date +%s) - $(get since || echo 0)) / 60 ))
     rm -f "$STATE"
     pkill -CONT -u "$(id -u)" -f "$SHADERS" 2>/dev/null
-    [ "${prev:-balanced}" = omega ] || saintctl mode "${prev:-balanced}" --quiet >/dev/null 2>&1
+    case "${prev:-balanced}" in omega|divine) ;; *) saintctl mode "${prev:-balanced}" --quiet >/dev/null 2>&1 ;; esac
     if [ "$bar" = 1 ] && ! pgrep -x -u "$(id -u)" waybar >/dev/null; then setsid -f waybar >/dev/null 2>&1; fi
     saintctl theme light tick >/dev/null 2>&1 || true
     saint_notify "Sanctuary off" "Back to ${prev:-balanced} after ${mins} min."

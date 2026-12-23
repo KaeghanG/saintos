@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SaintOS: the performance-mode dropdown on the bar's mode button (Waybar menu-file).
+     Each id runs the matching command in "menu-actions" in ~/.config/waybar/config.jsonc. -->
+<interface>
+  <object class="GtkMenu" id="menu">
+    <child>
+      <object class="GtkMenuItem" id="divine">
+        <property name="label">  Divine: Omega + your GPU&apos;s tuned overclock</property>
+      </object>
+    </child>
+    <child>
+      <object class="GtkMenuItem" id="omega">
+        <property name="label">  Omega: everything for the game</property>
+      </object>
+    </child>
+    <child>
+      <object class="GtkMenuItem" id="gaming">
+        <property name="label">  Gaming</property>
+      </object>
+    </child>
+    <child>
+      <object class="GtkMenuItem" id="balanced">
+        <property name="label">  Balanced</property>
+      </object>
+    </child>
+    <child>
+      <object class="GtkMenuItem" id="battery">
+        <property name="label">  Battery</property>
+      </object>
+    </child>
+    <child>
+      <object class="GtkSeparatorMenuItem" id="sep1"/>
+    </child>
+    <child>
+      <object class="GtkMenuItem" id="saintos-menu">
+        <property name="label">…  All SaintOS options (Super+P)</property>
+      </object>
+    </child>
+    <child>
+      <object class="GtkMenuItem" id="doctor">
+        <property name="label">  System doctor</property>
+      </object>
+    </child>
+  </object>
+</interface>

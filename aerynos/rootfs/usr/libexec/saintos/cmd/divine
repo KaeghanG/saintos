@@ -1,0 +1,107 @@
+#!/bin/bash
+# summary: Divine mode: Omega plus an overclock tuned to your GPU while games run (NVIDIA, plugged in)
+#
+# saintctl divine            what Divine does, your GPU's tuned overclock, whether it still matches the driver
+# saintctl divine on         Divine mode now (the same as saintctl mode divine)
+# saintctl divine off        back to plain Omega
+# saintctl divine tune       the next game you play tunes the overclock: play it for about 20 minutes
+# saintctl divine reset      forget the overclock (stock clocks)
+#
+# Divine = Omega mode plus, while a game runs on mains power, GPU core and memory clock offsets found on your own
+# GPU. Laptops: NVIDIA locks the power limit but not the clock offsets, so the GPU runs faster at the same power
+# and heat. Typical laptop gains are a few percent to about 10% in GPU-heavy games; every chip is different, which
+# is why it's tuned on yours. Locked laptop CPUs have nothing more to give, so the CPU side is Omega's.
+#
+# Tuning: during one game the core offset rises 50 MHz every 90 seconds (up to +300), then memory 200 at a time (up
+# to +1000). A GPU error in the kernel log, or the game crashing just after a step, backs that one off and freezes
+# it. What's kept is one step below the highest that ran clean. Unplugged, the GPU is stock; when a game ends, it's
+# stock; after a driver update, it's stock until you tune again. Errors later at the saved overclock lower it a
+# step by themselves.
+set -uo pipefail
+. /usr/libexec/saintos/lib.sh
+
+FLAG="${XDG_CONFIG_HOME:-$HOME/.config}/saintos/divine-on"
+TUNE="${XDG_RUNTIME_DIR:-/tmp}/saintos/divine-tune"
+CONF=/etc/saintos/divine.conf
+helper() {
+    if [ "$(id -u)" -eq 0 ]; then /usr/libexec/saintos/saintctl-helper "$@"; else pkexec /usr/libexec/saintos/saintctl-helper "$@"; fi
+}
+PROGRESS=/etc/saintos/divine-progress
+conf() { sed -n "s/^$1=//p" "${2:-$CONF}" 2>/dev/null; }
+nvidia() { [ -d /sys/module/nvidia ]; }
+# What the driver says about this GPU: name, clocks and the offset range it allows ("none" when it shows no room).
+gpu_info() {
+    local info
+    info="$(/usr/libexec/saintos/divine-gpu info 2>/dev/null)" || return 1
+    python3 -c '
+import json, sys
+d = json.loads(sys.argv[1])
+w = lambda v, u: "?" if v is None else "%s %s" % (v, u)
+print("GPU: %s, driver %s: %s now (max %s), %s, %s" % (d["name"], d["driver"], w(d["clock"], "MHz"),
+      w(d["max_clock"], "MHz"), w(d["temp"], "C"), w(d["power_w"], "W")))
+cr, mr = d["core_range"], d["mem_range"]
+if not any(cr) and not any(mr):
+    print("Offsets: the driver shows no room for them (some laptop makers lock them); tuning finds out for sure")
+else:
+    print("Offsets the driver allows: core %+d to %+d MHz, memory %+d to %+d MHz (Divine stays within +300 and +1000)" % (cr[0], cr[1], mr[0], mr[1]))
+' "$info"
+}
+
+case "${1:-status}" in
+    status)
+        mode="$(saintctl status 2>/dev/null | sed -n 's/^Mode: //p')"
+        if [ -e "$FLAG" ] && [ "$mode" = divine ]; then echo "Divine mode: on"
+        elif [ -e "$FLAG" ]; then echo "Divine mode: on, but the mode is ${mode:-unknown} now (it acts in Omega; saintctl mode divine)"
+        else echo "Divine mode: off (saintctl divine on)"; fi
+        if ! nvidia; then echo "No NVIDIA driver loaded: Divine is plain Omega here."; exit 0; fi
+        drv="$(cat /sys/module/nvidia/version 2>/dev/null)"
+        gpu_info || echo "GPU: the NVIDIA management library didn't answer (nvidia-smi should work; see saintctl doctor)"
+        if [ -r "$CONF" ]; then
+            echo "Overclock: core $(printf '%+d' "$(conf CORE)") MHz, memory $(printf '%+d' "$(conf MEM)") MHz (tuned $(conf TUNED); $(conf NOTE))"
+            if [ "$(conf DRIVER)" != "$drv" ]; then
+                echo "  Tuned on driver $(conf DRIVER), running $drv: stock clocks until you tune again (saintctl divine tune)"
+            fi
+        else
+            echo "Overclock: not tuned yet, so games run at stock clocks (saintctl divine tune)"
+        fi
+        if [ -r "$PROGRESS" ] && [ "$(conf DRIVER "$PROGRESS")" = "$drv" ]; then
+            echo "Tuning part way: core $(printf '%+d' "$(conf CORE "$PROGRESS")"), memory $(printf '%+d' "$(conf MEM "$PROGRESS")") MHz ran clean so far"
+        fi
+        [ -e "$TUNE" ] && echo "The next game you start tunes it."
+        if systemctl -q is-active saintos-divine-gpu 2>/dev/null; then
+            r="$(cat /run/saintos/divine-result 2>/dev/null)"
+            echo "Running now: ${r:-holding}"
+        fi
+        # LACT applying its own clocks would fight Divine's.
+        if grep -qsE 'clock_offset|gpu_clock_offsets|mem_clock_offsets' /etc/lact/config.yaml; then
+            echo "Warning: LACT has clock offsets of its own in /etc/lact/config.yaml; clear them there, or use one or the other."
+        fi
+        ;;
+    on)
+        nvidia || note "No NVIDIA driver loaded: Divine works like Omega here."
+        saintctl mode divine
+        [ -r "$CONF" ] || echo "Next: saintctl divine tune, then play a GPU-heavy game for about 20 minutes."
+        ;;
+    off)
+        rm -f "$FLAG"
+        pkill -RTMIN+8 waybar 2>/dev/null || true
+        echo "Divine off: plain Omega (games run at stock GPU clocks)."
+        ;;
+    tune)
+        nvidia || die "Divine's overclock needs the NVIDIA driver"
+        gpu_info | grep '^Offsets' || true
+        mkdir -p "$(dirname "$TUNE")"; : > "$TUNE"
+        [ -e "$FLAG" ] && [ "$(saintctl status 2>/dev/null | sed -n 's/^Mode: //p')" = divine ] || saintctl mode divine >/dev/null
+        cat <<'EOF'
+Tuning starts with the next game you launch (Steam with saint-game, or Gjallarhorn), plugged in.
+Pick a GPU-heavy game and play it for about 20 minutes: every 90 seconds the GPU gets a little faster.
+If the game crashes, that's the tuning finding the edge: start it again, it keeps the last step that ran clean.
+When you quit, a notification shows what was kept (saintctl divine shows it too).
+EOF
+        ;;
+    reset)
+        helper divine-reset && rm -f "$TUNE" && echo "Overclock forgotten: stock GPU clocks."
+        ;;
+    -h|--help|help) sed -n '4,/^set -uo/p' "$0" | sed '$d; s/^# \{0,1\}//' ;;
+    *) die "saintctl divine [status|on|off|tune|reset]" ;;
+esac

@@ -60,15 +60,26 @@
         "signal": 9,
         "on-click": "saintctl nightlight toggle"
     },
-    // SaintOS mode and CPU scheduler. Click for the menu (also Super+P).
+    // SaintOS mode and CPU scheduler. Click: switch performance mode (a dropdown). Right-click: every SaintOS option
+    // (also Super+P).
     // `saintctl` sends signal 8 after every change so this updates at once.
     "custom/saintos": {
         "exec": "saintctl waybar",
         "return-type": "json",
         "interval": 15,
         "signal": 8,
-        "on-click": "saintctl menu",
-        "on-click-right": "alacritty --hold -e saintctl doctor"
+        "menu": "on-click",
+        "menu-file": "/usr/share/saintos/waybar/modes.xml",
+        "menu-actions": {
+            "divine": "saintctl mode divine",
+            "omega": "saintctl mode omega",
+            "gaming": "saintctl mode gaming",
+            "balanced": "saintctl mode balanced",
+            "battery": "saintctl mode battery",
+            "saintos-menu": "saintctl menu",
+            "doctor": "alacritty --class saintos-float --hold -e saintctl doctor"
+        },
+        "on-click-right": "saintctl menu"
     },
     // Notification center (swaync). Click for the panel, right-click for do-not-disturb.
     "custom/notifications": {

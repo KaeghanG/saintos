@@ -13,12 +13,16 @@ ICON_GAMING=$'\xef\x84\x9b'
 ICON_BALANCED=$'\xef\x89\x8e'
 ICON_BATTERY=$'\xef\x81\xac'
 ICON_OMEGA=$'\xef\x83\xa7'     # bolt (U+F0E7)
+ICON_DIVINE=$'\xef\x80\x85'    # star (U+F005)
 ICON_SCHED=$'\xef\x8b\x9b'
 ICON_DOCTOR=$'\xef\x83\xb1'
 
 # Remembers the mode chosen with `saintctl mode`, because a machine without a "performance"
 # power profile can't show Gaming mode through the profile alone.
 MODE_FILE="${XDG_RUNTIME_DIR:-/tmp}/saintctl-mode"
+# Divine mode = Omega plus a tuned GPU overclock in games (saintctl divine). Stored as this flag beside the Omega mode.
+DIVINE_FLAG="${XDG_CONFIG_HOME:-$HOME/.config}/saintos/divine-on"
+DIVINE_TUNE="${XDG_RUNTIME_DIR:-/tmp}/saintos/divine-tune"
 
 # Commands with their own file. Each starts with a line "# summary: <one line>" that `saintctl help` shows.
 CMD_DIR=/usr/libexec/saintos/cmd
@@ -151,7 +155,7 @@ Usage: saintctl <subcommand> [options]
 Subcommands:
   help, -h, --help     Show this help text
   status               Show system status (mode, profile, scheduler, zram, etc.)
-  mode <omega|gaming|balanced|battery> [--quiet]  Set performance mode
+  mode <divine|omega|gaming|balanced|battery> [--quiet]  Set performance mode
   sched list           List available schedulers and mark the current one
   sched <name> [preset] [--save]  Set scheduler (lavd, bpfland, flash, cosmos, rusty, p2dq)
   sched off [--save]   Disable sched_ext (kernel EEVDF)
@@ -177,7 +181,9 @@ EOF
 # ── cmd_status ─────────────────────────────────────────────────────────
 cmd_status() {
     # Mode
-    printf 'Mode: %s\n' "$(mode_current)"
+    local shown_mode; shown_mode="$(mode_current)"
+    [ "$shown_mode" = omega ] && [ -e "$DIVINE_FLAG" ] && shown_mode=divine
+    printf 'Mode: %s\n' "$shown_mode"
     # Power profile
     printf 'Power profile: %s\n' "$(profile_current)"
     # CPU scheduler
@@ -230,18 +236,20 @@ cmd_status() {
 #               keeps game threads on the fast cores of Intel hybrid CPUs (scx_lavd did not always).
 #   balanced -> the kernel's own EEVDF scheduler (no sched_ext).
 #   battery  -> scx_lavd, powersave mode.
+#   divine   -> Omega, plus a GPU overclock tuned on this machine while games run on mains power (saintctl divine).
 #   omega    -> Gaming, plus: background services get a quarter of the CPU and disk time (game focus, always on),
 #               notifications wait (do not disturb), and games started now get the low-latency Proton settings.
 #               A game's own profile (saintctl game) can still pick its scheduler.
 cmd_mode() {
-    local mode="${1:-}" quiet=0 want_profile sched preset display_name real_profile a prev_mode=""
+    local mode="${1:-}" quiet=0 want_profile sched preset display_name real_profile a prev_mode="" divine_req=0
     case "$mode" in
+        divine)   want_profile="performance"; sched="flash"; preset="performance"; display_name="Divine"; divine_req=1 ;;
         omega)    want_profile="performance"; sched="flash"; preset="performance"; display_name="Omega" ;;
         gaming)   want_profile="performance"; sched="flash"; preset="performance"; display_name="Gaming" ;;
         balanced) want_profile="balanced";    sched="";      preset="";            display_name="Balanced" ;;
         battery)  want_profile="power-saver"; sched="lavd";  preset="powersave";   display_name="Battery" ;;
         *)
-            printf 'Error: invalid mode "%s" (use omega, gaming, balanced or battery)\n' "$mode" >&2
+            printf 'Error: invalid mode "%s" (use divine, omega, gaming, balanced or battery)\n' "$mode" >&2
             exit 2
             ;;
     esac
@@ -255,6 +263,13 @@ cmd_mode() {
     for a in "$@"; do
         [ "$a" = "--quiet" ] && quiet=1
     done
+    # Divine is Omega with its flag; picking another mode yourself turns the flag off. Internal switches (--quiet:
+    # games starting and ending, plugging in) keep it, so plugging back in returns to Divine.
+    if [ "$divine_req" = 1 ]; then
+        mkdir -p "$(dirname "$DIVINE_FLAG")"; : > "$DIVINE_FLAG"; mode=omega
+    elif [ "$quiet" = 0 ]; then
+        rm -f "$DIVINE_FLAG"
+    fi
 
     real_profile="$want_profile"
     if ! profile_has "$want_profile"; then
@@ -767,7 +782,9 @@ cmd_waybar() {
 
     profile="$(profile_current)"
     mode="$(mode_current "$profile")"
+    [ "$mode" = omega ] && [ -e "$DIVINE_FLAG" ] && mode=divine
     case "$mode" in
+        divine)   icon="${ICON_DIVINE}";  class_name="divine" ;;
         omega)    icon="${ICON_OMEGA}";   class_name="omega" ;;
         gaming)   icon="${ICON_GAMING}";  class_name="gaming" ;;
         battery)  icon="${ICON_BATTERY}"; class_name="battery" ;;
@@ -781,6 +798,7 @@ cmd_waybar() {
     profile="${profile//\"/\\\"}"
     mode_display="$mode"
     case "$mode" in
+        divine)   mode_display="DIVINE" ;;
         omega)    mode_display="OMEGA" ;;
         gaming)   mode_display="GAME" ;;
         battery)  mode_display="BATT" ;;
@@ -793,7 +811,7 @@ cmd_waybar() {
     tooltip_mode="${tooltip_mode//\\/\\\\}"; tooltip_mode="${tooltip_mode//\"/\\\"}"
     tooltip_sched="${tooltip_sched//\\/\\\\}"; tooltip_sched="${tooltip_sched//\"/\\\"}"
 
-    printf '{"text":"%s %s %s","tooltip":"SaintOS: %s mode\\nPower: %s\\nScheduler: %s\\nClick for the menu","class":"%s"}\n' \
+    printf '{"text":"%s %s %s","tooltip":"SaintOS: %s mode\\nPower: %s\\nScheduler: %s\\nClick: switch mode\\nRight-click: SaintOS menu","class":"%s"}\n' \
         "$icon" "$mode_display" "$sched" \
         "$tooltip_mode" "$profile" "$tooltip_sched" \
         "$class_name"
@@ -804,6 +822,7 @@ cmd_menu() {
     . /usr/libexec/saintos/lib.sh
 
     local lines=(
+        "${ICON_DIVINE}  Divine mode (Omega + your GPU's tuned overclock)"
         "${ICON_OMEGA}  Omega mode (everything for the game)"
         "${ICON_GAMING}  Gaming mode"
         "${ICON_BALANCED}  Balanced mode"
@@ -838,6 +857,7 @@ cmd_menu() {
     [ -z "$sel" ] && exit 0
 
     case "$sel" in
+        *"Divine mode"*)     cmd_mode divine ;;
         *"Omega mode"*)      cmd_mode omega ;;
         *"Gaming mode"*)     cmd_mode gaming ;;
         *"Balanced mode"*)   cmd_mode balanced ;;
@@ -899,6 +919,12 @@ cmd_game_hook() {
                 fi
                 run_root focus-on || true
                 [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/saintos/wifi-game-lock-off" ] || run_root wifi-game on || true
+                # Divine: the GPU overclock (or a tuning session) for this game; the helper skips it when there's
+                # nothing tuned for this driver.
+                if [ "$want_mode" = omega ] && [ -e "$DIVINE_FLAG" ] && [ -d /sys/module/nvidia ]; then
+                    if [ -e "$DIVINE_TUNE" ]; then run_root divine-start tune || true; else run_root divine-start || true; fi
+                    printf 'divine=1\n' >> "$state_file"
+                fi
                 [ "$want_mode" = omega ] || notify "Game on" "Gaming mode and focus mode until you quit"
             fi
             ;;
@@ -924,6 +950,17 @@ cmd_game_hook() {
 
                 [ "$saved_mode" = omega ] || run_root focus-off || true
                 run_root wifi-game off || true
+                if grep -q '^divine=1' "$state_file"; then
+                    local divine_out
+                    divine_out="$(run_root divine-stop 2>/dev/null)" || true
+                    case "$divine_out" in
+                        saved:*) rm -f "$DIVINE_TUNE"; notify "Divine mode tuned" "${divine_out#saved: }" ;;
+                        partial:*) notify "Divine tuning, part way" "${divine_out#partial: }" ;;
+                        short:*) notify "Divine tuning" "${divine_out#short: }" ;;
+                        lowered:*) notify "Divine mode" "${divine_out#lowered: }" ;;
+                        unsupported:*) rm -f "$DIVINE_TUNE"; notify "Divine mode" "${divine_out#unsupported: }" ;;
+                    esac
+                fi
                 rm -f "$state_file"
                 [ "$saved_mode" = omega ] || notify "Game over" "Back to ${saved_mode} mode"
             fi

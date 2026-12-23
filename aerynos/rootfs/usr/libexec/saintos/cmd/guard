@@ -76,8 +76,8 @@ measure() {
     on_ac || die "plug in the charger first: on battery the CPU and GPU run slower on purpose, so results wouldn't compare"
     game_running && die "a game is running; measure when it's closed"
     MODE_BEFORE="$(current_mode)"
-    trap 'saintctl mode "$MODE_BEFORE" >/dev/null 2>&1' EXIT
-    saintctl mode gaming >/dev/null 2>&1 || note "couldn't switch to Gaming mode; measuring in $MODE_BEFORE"
+    trap 'saintctl mode "$MODE_BEFORE" --quiet >/dev/null 2>&1' EXIT   # --quiet keeps Divine on
+    saintctl mode gaming --quiet >/dev/null 2>&1 || note "couldn't switch to Gaming mode; measuring in $MODE_BEFORE"
     sleep 3
     echo "Measuring the CPU (about 30 s)..."
     python3 "$BENCH" cpu --runs 3 > "$out/cpu.json" || die "the CPU measurement failed"
@@ -93,7 +93,7 @@ measure() {
     else
         note "no desktop session (or no vkcube), so the GPU part is left out"
     fi
-    saintctl mode "$MODE_BEFORE" >/dev/null 2>&1
+    saintctl mode "$MODE_BEFORE" --quiet >/dev/null 2>&1
     trap - EXIT
     python3 "$BENCH" packages > "$out/packages.txt" 2>/dev/null || true
     python3 - "$out" "$gpu" "$(active_state)" "$(uname -r)" "$pm" <<'PY'

@@ -218,7 +218,10 @@ list_commands() {
     while IFS= read -r f; do
         case "$f" in
             niri/*) out="$(grep -nE '(^|[^-a-z])(spawn|spawn-sh|spawn-at-startup|spawn-sh-at-startup)([^-a-z]|$)|LD_PRELOAD|LD_LIBRARY_PATH' "$dir/$f" | grep -vE '^[0-9]+:[[:space:]]*//')" ;;
-            waybar/*) out="$(grep -nE '"(exec|exec-if|exec-on-event|on-click[a-z-]*|on-scroll[a-z-]*|on-update)"[[:space:]]*:' "$dir/$f")" ;;
+            # menu-actions holds a command per dropdown entry, on lines of their own; menu-file names the menu.
+            waybar/*) out="$(awk '/"menu-actions"[[:space:]]*:/ { m = 1 }
+                (m || /"(exec|exec-if|exec-on-event|on-click[a-z-]*|on-scroll[a-z-]*|on-update|menu-file)"[[:space:]]*:/) && !/^[[:space:]]*[{}],?[[:space:]]*$/ { print NR ":" $0 }
+                m && /}/ { m = 0 }' "$dir/$f")" ;;
             alacritty/*) out="$(grep -nE '^[[:space:]]*\[(terminal\.)?shell\]|(^|[^a-z_])(program|command|shell)[[:space:]]*=' "$dir/$f")" ;;
             MangoHud/*) out="$(grep -nE '^[[:space:]]*exec[[:space:]]*=' "$dir/$f")" ;;
             *) out="" ;;

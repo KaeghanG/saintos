@@ -17,6 +17,9 @@
 #   io-sched-save SCHED           the NVMe scheduler from now on: all NVMe disks now, and kept
 #   powerd on|off                 NVIDIA Dynamic Boost daemon (nvidia-powerd), when installed
 #   wifi-game on|off              Wi-Fi power saving off while a game runs, and back on after
+#   divine-start [tune]           Divine mode's GPU overclock for the game now running (saved offsets, or tuning)
+#   divine-stop                   stock clocks again; keeps a tuning session's result
+#   divine-reset                  forget the overclock
 
 set -euo pipefail
 PATH=/usr/sbin:/usr/bin
@@ -175,6 +178,46 @@ wifi_game() {
     return 0
 }
 
+# Divine mode: NVIDIA clock offsets held by divine-gpu while a game runs (a transient unit, so stopping it always
+# puts the stock clocks back). Saved offsets apply only with the driver they were tuned on.
+DIVINE_CONF=/etc/saintos/divine.conf
+DIVINE_UNIT=saintos-divine-gpu
+divine() {
+    local drv core=0 mem=0
+    drv="$(cat /sys/module/nvidia/version 2>/dev/null || true)"
+    case "${1:-}" in
+        start)
+            [ -n "$drv" ] || return 0
+            systemctl -q is-active "$DIVINE_UNIT" && return 0
+            local extra=()
+            if [ "${2:-}" = tune ]; then
+                extra=(--tune)
+                # A tuning session cut short last time: carry on from where it stopped (same driver only).
+                [ "$(sed -n 's/^DRIVER=//p' /etc/saintos/divine-progress 2>/dev/null)" = "$drv" ] && \
+                    extra+=(--resume /etc/saintos/divine-progress)
+            else
+                [ -r "$DIVINE_CONF" ] || return 0
+                [ "$(sed -n 's/^DRIVER=//p' "$DIVINE_CONF")" = "$drv" ] || return 0
+                core="$(sed -n 's/^CORE=//p' "$DIVINE_CONF")"; mem="$(sed -n 's/^MEM=//p' "$DIVINE_CONF")"
+                [[ "$core" =~ ^[0-9]{1,4}$ && "$mem" =~ ^[0-9]{1,4}$ ]] || return 0
+                [ "$core" != 0 ] || [ "$mem" != 0 ] || return 0
+            fi
+            rm -f /run/saintos/divine-result
+            systemctl reset-failed "$DIVINE_UNIT" >/dev/null 2>&1 || true
+            systemd-run --unit="$DIVINE_UNIT" --collect --quiet -p TimeoutStopSec=20 \
+                /usr/libexec/saintos/divine-gpu hold "$core" "$mem" "${extra[@]}" ;;
+        stop)
+            systemctl stop "$DIVINE_UNIT" >/dev/null 2>&1 || true
+            [ -n "$drv" ] && /usr/libexec/saintos/divine-gpu keep "$DIVINE_CONF" "$drv" ;;
+        reset)
+            systemctl stop "$DIVINE_UNIT" >/dev/null 2>&1 || true
+            rm -f "$DIVINE_CONF" /etc/saintos/divine-progress /run/saintos/divine-result
+            /usr/libexec/saintos/divine-gpu reset >/dev/null 2>&1 || true ;;
+        *) die "divine-start [tune] | divine-stop | divine-reset" ;;
+    esac
+    return 0
+}
+
 # Attack-vector controls (Linux 6.17+): keep every mitigation that guards this system's own programs and kernel,
 # and drop the ones between VM guests and the host. A boot option, so it takes a reboot; moss writes the entries.
 VM_CMDLINE=/etc/kernel/cmdline.d/90-saintos-vm-mitigations.cmdline
@@ -239,6 +282,9 @@ case "${1:-}" in
         case "${3:-}" in none|kyber|mq-deadline|bfq) ;; *) die "io-sched: none, kyber, mq-deadline or bfq" ;; esac
         echo "$3" > "/sys/block/$2/queue/scheduler" || die "io-sched: $2 doesn't offer $3" ;;
     wifi-game) wifi_game "${2:-}" ;;
+    divine-start) [ -z "${2:-}" ] || [ "$2" = tune ] || die "divine-start [tune]"; divine start "${2:-}" ;;
+    divine-stop) divine stop ;;
+    divine-reset) divine reset ;;
     powerd)
         systemctl cat nvidia-powerd.service >/dev/null 2>&1 || exit 0
         case "${2:-}" in
@@ -251,5 +297,5 @@ case "${1:-}" in
         mkdir -p /etc/saintos
         printf 'SAINTOS_NVME_SCHED=%s\n' "$2" > /etc/saintos/iosched.conf
         for q in /sys/block/nvme*n*/queue/scheduler; do [ -e "$q" ] && echo "$2" > "$q" 2>/dev/null; done; true ;;
-    *) die "usage: saintctl-helper sched-run|sched-save <sched> <preset> | sched-off | sched-save-off | focus-on | focus-off | vm-mitigations-relax on|off | rgb-rules | rgb-rules-remove | battery-limit N | io-sched DISK SCHED | io-sched-save SCHED | powerd on|off | wifi-game on|off" ;;
+    *) die "usage: saintctl-helper sched-run|sched-save <sched> <preset> | sched-off | sched-save-off | focus-on | focus-off | vm-mitigations-relax on|off | rgb-rules | rgb-rules-remove | battery-limit N | io-sched DISK SCHED | io-sched-save SCHED | powerd on|off | wifi-game on|off | divine-start [tune] | divine-stop | divine-reset" ;;
 esac

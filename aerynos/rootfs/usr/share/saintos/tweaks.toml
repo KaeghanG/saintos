@@ -18,10 +18,10 @@ kind = "choice"
 group = "Performance"
 title = "Performance mode"
 grade = "A"
-about = "Omega: Gaming plus background services throttled, do not disturb and low-latency Proton for every game. Gaming: performance power profile and the flash CPU scheduler. Battery: power saving and lavd. Balanced: the defaults. GameMode switches to Gaming by itself while a game runs (and keeps Omega)."
+about = "Divine: Omega plus a GPU overclock tuned on your own NVIDIA card while games run plugged in (saintctl divine tune first). Omega: Gaming plus background services throttled, do not disturb and low-latency Proton for every game. Gaming: performance power profile and the flash CPU scheduler. Battery: power saving and lavd. Balanced: the defaults. GameMode switches to Gaming by itself while a game runs (and keeps Omega)."
 current = "saintctl status | sed -n 's/^Mode: //p'"
 set = "saintctl mode {value}"
-options = [["omega", "Omega"], ["gaming", "Gaming"], ["balanced", "Balanced"], ["battery", "Battery"]]
+options = [["divine", "Divine"], ["omega", "Omega"], ["gaming", "Gaming"], ["balanced", "Balanced"], ["battery", "Battery"]]
 
 [[tweak]]
 id = "sched"

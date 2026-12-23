@@ -1,0 +1,367 @@
+#!/usr/bin/python3
+"""Divine mode's GPU layer: NVIDIA clock offsets through NVML (root).
+
+  divine-gpu info                      JSON: GPU, driver, offsets now, allowed ranges, clocks
+  divine-gpu set CORE MEM              apply offsets in MHz (clamped to what the driver allows)
+  divine-gpu reset                     back to stock (0, 0)
+  divine-gpu hold CORE MEM [--tune [--resume FILE]]
+                                       apply and keep applied while a game runs; stock again on SIGTERM
+  divine-gpu keep CONF DRIVER          turn the last hold's result into saved offsets; prints what it did
+
+Laptops: NVIDIA locks the power limit, not the clock offsets. An offset raises the clock the GPU runs at for the
+same power and heat, which is where a laptop's extra speed comes from. hold re-applies the offsets if the driver
+drops them, drops to stock on battery, and gives up by itself when no program uses the GPU any more.
+
+--tune ramps while you play: the core offset rises a step every RAMP seconds, then the memory offset. A GPU error
+in the kernel log (NVRM: Xid), or the game ending right after a step, backs that one off a step and freezes it.
+The result (one step below the highest that ran clean) goes to /run/saintos/divine-result for saintctl to keep.
+A game that ends before tuning is through leaves a progress file (keep writes it); --resume carries on from it.
+Memory stops at +1000: GDDR6X and GDDR7 correct their own errors, so memory pushed too far gets slower without
+crashing, which an error check can't see.
+"""
+import ctypes, json, os, re, signal, sys, time
+
+LIB = os.environ.get("SAINTOS_NVML_LIB", "libnvidia-ml.so.1")
+RESULT = os.environ.get("SAINTOS_DIVINE_RESULT", "/run/saintos/divine-result")
+PS = os.environ.get("SAINTOS_POWER_SUPPLY", "/sys/class/power_supply")
+RAMP = float(os.environ.get("SAINTOS_DIVINE_RAMP", "90"))       # seconds per tuning step
+TICK = float(os.environ.get("SAINTOS_DIVINE_TICK", "5"))
+IDLE = float(os.environ.get("SAINTOS_DIVINE_IDLE", "60"))     # seconds with no GPU users before giving up
+GRACE = float(os.environ.get("SAINTOS_DIVINE_GRACE", "20"))   # a game ending this soon after a step counts as its crash
+CORE_STEP, MEM_STEP = 50, 200
+CORE_CAP, MEM_CAP = 300, 1000          # never tune past these, whatever the driver allows
+PROGRESS = "/etc/saintos/divine-progress"
+CLOCK_GRAPHICS, CLOCK_MEM = 0, 2
+NOT_SUPPORTED = 3
+
+
+class Nvml:
+    def __init__(self):
+        self.l = ctypes.CDLL(LIB)
+        self._ok(self.l.nvmlInit_v2(), "init")
+        n = ctypes.c_uint()
+        self._ok(self.l.nvmlDeviceGetCount_v2(ctypes.byref(n)), "device count")
+        self.h = None
+        for i in range(n.value):   # the first NVIDIA GPU (laptops have one)
+            h = ctypes.c_void_p()
+            if self.l.nvmlDeviceGetHandleByIndex_v2(i, ctypes.byref(h)) == 0:
+                self.h = h
+                break
+        if self.h is None:
+            raise SystemExit("divine-gpu: no NVIDIA GPU")
+        self.new_api = hasattr(self.l, "nvmlDeviceSetClockOffsets")
+
+    def _ok(self, r, what):
+        if r != 0:
+            self.l.nvmlErrorString.restype = ctypes.c_char_p
+            raise RuntimeError("%s: %s" % (what, self.l.nvmlErrorString(r).decode()))
+
+    def _str(self, fn, *args):
+        buf = ctypes.create_string_buffer(96)
+        return buf.value.decode() if fn(*args, buf, 96) == 0 else "?"
+
+    def name(self): return self._str(self.l.nvmlDeviceGetName, self.h)
+    def driver(self): return self._str(self.l.nvmlSystemGetDriverVersion)
+
+    def _uint(self, fn, *args):
+        v = ctypes.c_uint()
+        return v.value if fn(self.h, *args, ctypes.byref(v)) == 0 else None
+
+    def clock(self, kind): return self._uint(self.l.nvmlDeviceGetClockInfo, kind)
+    def max_clock(self, kind): return self._uint(self.l.nvmlDeviceGetMaxClockInfo, kind)
+    def temp(self): return self._uint(self.l.nvmlDeviceGetTemperature, 0)
+    def power_w(self):
+        mw = self._uint(self.l.nvmlDeviceGetPowerUsage)
+        return None if mw is None else round(mw / 1000, 1)
+
+    # Offsets: NVML 555+ nvmlDevice{Get,Set}ClockOffsets (performance state 0), else the older VfOffset calls.
+    class _Off(ctypes.Structure):
+        _fields_ = [("version", ctypes.c_uint), ("type", ctypes.c_int), ("pstate", ctypes.c_int),
+                    ("offset", ctypes.c_int), ("min", ctypes.c_int), ("max", ctypes.c_int)]
+
+    def _off(self, kind, value=None):
+        s = self._Off(ctypes.sizeof(self._Off) | (1 << 24), kind, 0, value or 0, 0, 0)
+        return s
+
+    def offsets(self, kind):
+        """(offset, min, max) in MHz for CLOCK_GRAPHICS or CLOCK_MEM."""
+        if self.new_api:
+            s = self._off(kind)
+            if self.l.nvmlDeviceGetClockOffsets(self.h, ctypes.byref(s)) == 0:
+                return s.offset, s.min, s.max
+        v, lo, hi = ctypes.c_int(), ctypes.c_int(), ctypes.c_int()
+        get, rng = ((self.l.nvmlDeviceGetGpcClkVfOffset, self.l.nvmlDeviceGetGpcClkMinMaxVfOffset) if kind == CLOCK_GRAPHICS
+                    else (self.l.nvmlDeviceGetMemClkVfOffset, self.l.nvmlDeviceGetMemClkMinMaxVfOffset))
+        self._ok(get(self.h, ctypes.byref(v)), "read offset")
+        if rng(self.h, ctypes.byref(lo), ctypes.byref(hi)) != 0:
+            lo.value, hi.value = 0, 0
+        return v.value, lo.value, hi.value
+
+    def set_offset(self, kind, mhz):
+        cur, lo, hi = self.offsets(kind)
+        if hi or lo:
+            mhz = max(lo, min(hi, mhz))
+        if self.new_api:
+            s = self._off(kind, mhz)
+            r = self.l.nvmlDeviceSetClockOffsets(self.h, ctypes.byref(s))
+            if r == 0:
+                return mhz
+            if r != NOT_SUPPORTED:
+                self._ok(r, "set offset")
+        fn = self.l.nvmlDeviceSetGpcClkVfOffset if kind == CLOCK_GRAPHICS else self.l.nvmlDeviceSetMemClkVfOffset
+        self._ok(fn(self.h, ctypes.c_int(mhz)), "set offset")
+        return mhz
+
+    def apply(self, core, mem):
+        return self.set_offset(CLOCK_GRAPHICS, core), self.set_offset(CLOCK_MEM, mem)
+
+
+def on_mains():
+    try:
+        names = os.listdir(PS)
+    except OSError:
+        return True
+    has_bat = False
+    for n in names:
+        try:
+            t = open(os.path.join(PS, n, "type")).read().strip()
+            if t == "Battery":
+                has_bat = True
+            elif open(os.path.join(PS, n, "online")).read().strip() == "1":
+                return True
+        except OSError:
+            continue
+    return not has_bat
+
+
+def gpu_users():
+    """Other processes holding an NVIDIA device file open (the game)."""
+    me, n = os.getpid(), 0
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        if int(pid) == me:
+            continue
+        try:
+            for fd in os.listdir("/proc/%s/fd" % pid):
+                if os.readlink("/proc/%s/fd/%s" % (pid, fd)).startswith("/dev/nvidia"):
+                    n += 1
+                    break
+        except OSError:
+            continue
+    return n
+
+
+class Kmsg:
+    """New kernel log lines, to catch NVIDIA GPU errors (Xid) as they happen."""
+    def __init__(self):
+        path = os.environ.get("SAINTOS_KMSG", "/dev/kmsg")
+        try:
+            self.fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+            os.lseek(self.fd, 0, os.SEEK_END)
+        except OSError:
+            self.fd = None
+
+    def xid(self):
+        found = None
+        while self.fd is not None:
+            try:
+                line = os.read(self.fd, 8192).decode(errors="replace")
+            except BlockingIOError:
+                break
+            except OSError:          # overwritten records: keep reading
+                continue
+            if not line:
+                break
+            m = re.search(r"NVRM: Xid \([^)]*\): (\d+)", line)
+            if m:
+                found = int(m.group(1))
+        return found
+
+
+def hold(nv, core, mem, tune, resume=None):
+    stop = {"now": False}
+    signal.signal(signal.SIGTERM, lambda *_: stop.update(now=True))
+    signal.signal(signal.SIGINT, lambda *_: stop.update(now=True))
+    caps = {}
+    for ax, kind, cap in (("core", CLOCK_GRAPHICS, CORE_CAP), ("mem", CLOCK_MEM, MEM_CAP)):
+        hi = nv.offsets(kind)[2]
+        caps[ax] = min(cap, hi) if hi > 0 else cap
+    steps = {"core": CORE_STEP, "mem": MEM_STEP}
+    st = {"tune": tune, "core": 0 if tune else core, "mem": 0 if tune else mem, "good_core": 0, "good_mem": 0,
+          "phase": "core" if tune else "hold", "xid": None, "failed": [], "complete": False}
+    if tune and resume:
+        p = read_conf(resume)
+        try:
+            st["good_core"] = max(0, min(caps["core"], int(p.get("CORE", 0))))
+            st["good_mem"] = max(0, min(caps["mem"], int(p.get("MEM", 0))))
+        except ValueError:
+            p = {}
+        st["failed"] = [x for x in p.get("FAILED", "").split(",") if x in ("core", "mem")]
+        if p.get("PHASE") == "mem":
+            st["phase"] = "mem"
+            st["core"] = max(0, st["good_core"] - CORE_STEP) if "core" in st["failed"] else st["good_core"]
+            st["mem"] = st["good_mem"]
+        elif p.get("PHASE") == "core":
+            st["core"] = st["good_core"]           # ran clean last time: the next step comes after one RAMP
+    kmsg = Kmsg()
+    asked = applied = None
+    last_step = time.monotonic()
+    idle_since, last_scan = None, float("-inf")
+
+    def save():
+        os.makedirs(os.path.dirname(RESULT), exist_ok=True)
+        with open(RESULT + ".tmp", "w") as f:
+            json.dump(st, f)
+        os.replace(RESULT + ".tmp", RESULT)
+
+    def back_off(ax):
+        """That axis's last step failed: one step below its last clean one, and freeze it."""
+        st[ax] = max(0, st["good_" + ax] - steps[ax])
+        st["failed"].append(ax)
+        st["phase"] = "mem" if ax == "core" else "done"
+
+    while not stop["now"]:
+        now = time.monotonic()
+        want = (st["core"], st["mem"]) if on_mains() else (0, 0)     # battery: stock
+        try:
+            cur = (nv.offsets(CLOCK_GRAPHICS)[0], nv.offsets(CLOCK_MEM)[0])
+            if want != asked or cur != applied:                   # also re-applies if the driver dropped them
+                applied, asked = nv.apply(*want), want
+        except RuntimeError as e:
+            if want != (0, 0):        # the GPU won't take offsets (a laptop maker's lock, or the driver's)
+                st["error"] = str(e)
+                break
+            print("divine-gpu:", e, file=sys.stderr)
+        x = kmsg.xid()
+        if x is not None:
+            st["xid"] = x
+            if st["phase"] in ("core", "mem"):
+                back_off(st["phase"])
+            elif st["phase"] == "hold":      # errors at the saved offsets: stock for the rest of this game
+                st["core"], st["mem"], st["phase"] = 0, 0, "stock"
+                st["failed"].append("saved")
+            last_step = now
+        ax = st["phase"]
+        if ax in ("core", "mem") and now - last_step >= RAMP and on_mains():
+            last_step = now
+            st["good_" + ax] = st[ax]                      # this value ran a whole step without an error
+            if st[ax] + steps[ax] > caps[ax]:
+                st["phase"] = "mem" if ax == "core" else "done"
+            else:
+                st[ax] += steps[ax]
+        st["since_step"] = round(now - last_step)
+        save()
+        # Nobody using the GPU for a while (the game is gone and its end hook never came): stop holding it awake.
+        # Looking means reading every process's open files, so only every 15 seconds.
+        if now - last_scan >= min(15.0, IDLE / 2):
+            last_scan = now
+            if gpu_users() == 0:
+                idle_since = idle_since or now
+                if now - idle_since > IDLE:
+                    break
+            else:
+                idle_since = None
+        time.sleep(TICK)
+
+    ax = st["phase"]
+    if "error" not in st and ax in ("core", "mem") and time.monotonic() - last_step < GRACE and st[ax] > st["good_" + ax]:
+        back_off(ax)                      # the game ended just after a step: count it as that step's crash
+    st["complete"] = st["phase"] == "done"
+    st["stopped_in"] = st["phase"]
+    if tune:
+        # One step below the highest clean step (a margin for hot days and other games); untested memory stays 0.
+        for a in ("core", "mem"):
+            if a not in st["failed"]:
+                st[a] = max(0, st["good_" + a] - steps[a])
+    try:
+        nv.apply(0, 0)
+    except RuntimeError:
+        pass
+    st["phase"] = "ended"
+    save()
+
+
+def read_conf(path):
+    try:
+        return dict(l.strip().split("=", 1) for l in open(path) if "=" in l and not l.startswith("#"))
+    except OSError:
+        return {}
+
+
+def keep(conf, driver):
+    """After a game: a tuning session's result becomes the saved offsets; errors at saved offsets lower them.
+    Prints one line, its first word for saintctl: saved, partial, short, lowered or unsupported."""
+    try:
+        r = json.load(open(RESULT))
+    except (OSError, ValueError):
+        return 0
+    def write(path, text):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path + ".tmp", "w") as f:
+            f.write(text)
+        os.replace(path + ".tmp", path)
+    def write_conf(core, mem, note):
+        write(conf, "# saintctl divine: GPU clock offsets in MHz for games in Divine mode\n"
+                    "CORE=%d\nMEM=%d\nDRIVER=%s\nTUNED=%s\nNOTE=%s\n" % (core, mem, driver, time.strftime("%Y-%m-%d"), note))
+    progress = os.path.join(os.path.dirname(conf), os.path.basename(PROGRESS))
+    if r.get("error"):
+        print("unsupported: this GPU doesn't accept clock offsets (%s); Divine stays Omega here" % r["error"])
+    elif r.get("tune"):
+        failed = r.get("failed", [])
+        if not r.get("complete") and not failed and r.get("good_core", 0) == 0:
+            print("short: the game ended before the first step finished; the next game tunes again")
+            return 0
+        note = ("GPU errors at core +%d" % (r["good_core"] + CORE_STEP) if "core" in failed else "") or \
+               ("GPU errors at memory +%d" % (r["good_mem"] + MEM_STEP) if "mem" in failed else "clean")
+        write_conf(r["core"], r["mem"], note)
+        if r.get("complete"):
+            try:
+                os.unlink(progress)
+            except OSError:
+                pass
+            print("saved: core %+d MHz, memory %+d MHz (%s)" % (r["core"], r["mem"], note))
+        else:
+            write(progress, "PHASE=%s\nCORE=%d\nMEM=%d\nFAILED=%s\nDRIVER=%s\n" % (
+                r.get("stopped_in", "core"), r["good_core"], r["good_mem"], ",".join(failed), driver))
+            print("partial: core %+d MHz, memory %+d MHz for now; the next game carries on tuning" % (r["core"], r["mem"]))
+    elif "saved" in r.get("failed", []):
+        c = read_conf(conf)
+        core, mem = max(0, int(c.get("CORE", 0)) - CORE_STEP), max(0, int(c.get("MEM", 0)) - MEM_STEP)
+        write_conf(core, mem, "lowered after GPU error Xid %s" % r.get("xid"))
+        print("lowered: GPU errors at the saved overclock; now core %+d MHz, memory %+d MHz" % (core, mem))
+    return 0
+
+
+def main():
+    a = sys.argv[1:]
+    if not a or a[0] in ("-h", "--help"):
+        print(__doc__.strip()); return 0
+    if a[0] == "keep" and len(a) == 3:
+        return keep(a[1], a[2])
+    try:
+        nv = Nvml()
+    except (OSError, RuntimeError) as e:
+        print("divine-gpu: NVIDIA driver not reachable (%s)" % e, file=sys.stderr); return 1
+    try:
+        if a[0] == "info":
+            core, mem = nv.offsets(CLOCK_GRAPHICS), nv.offsets(CLOCK_MEM)
+            print(json.dumps({"name": nv.name(), "driver": nv.driver(), "api": "ClockOffsets" if nv.new_api else "VfOffset",
+                              "core": core[0], "core_range": core[1:], "mem": mem[0], "mem_range": mem[1:],
+                              "clock": nv.clock(CLOCK_GRAPHICS), "max_clock": nv.max_clock(CLOCK_GRAPHICS),
+                              "mem_clock": nv.clock(CLOCK_MEM), "max_mem_clock": nv.max_clock(CLOCK_MEM),
+                              "temp": nv.temp(), "power_w": nv.power_w()}))
+        elif a[0] == "set" and len(a) == 3:
+            print("applied core %+d MHz, memory %+d MHz" % nv.apply(int(a[1]), int(a[2])))
+        elif a[0] == "reset":
+            nv.apply(0, 0); print("stock clocks")
+        elif a[0] == "hold" and len(a) >= 3:
+            res = a[a.index("--resume") + 1] if "--resume" in a[3:-1] else None
+            hold(nv, int(a[1]), int(a[2]), "--tune" in a[3:], res)
+        else:
+            print(__doc__.strip(), file=sys.stderr); return 2
+    except RuntimeError as e:
+        print("divine-gpu:", e, file=sys.stderr); return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
