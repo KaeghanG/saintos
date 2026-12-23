@@ -1,0 +1,102 @@
+#!/bin/bash
+# summary: The discrete GPU on two-GPU laptops: asleep or awake, what keeps it awake, Dynamic Boost
+#
+# saintctl gpu              asleep or awake, for how long it has slept, what holds it awake, Dynamic Boost
+# saintctl gpu holders      just the programs holding it awake (all users' with sudo)
+# saintctl gpu waybar       the bar icon (shown only while it's awake)
+#
+# A sleeping RTX uses next to nothing; an awake one 5-30 W, which on battery is hours. It wakes for games (that's the
+# point) and for anything that opens it: a GPU monitor polling it (nvidia-smi, btop, some widgets), a video player,
+# an overlay. Everything here reads the kernel's view only, never the GPU itself, so looking doesn't wake it.
+set -uo pipefail
+. /usr/libexec/saintos/lib.sh
+
+# The discrete GPU: on a machine with two or more GPUs, the one that isn't driving the boot display.
+dgpu() {
+    local d n=0 found=""
+    for d in /sys/bus/pci/devices/*; do
+        case "$(cat "$d/class" 2>/dev/null)" in 0x0300*|0x0302*|0x0380*) ;; *) continue ;; esac
+        n=$(( n + 1 ))
+        [ "$(cat "$d/boot_vga" 2>/dev/null)" = 1 ] && continue
+        [ -z "$found" ] && found="$d"
+    done
+    [ "$n" -ge 2 ] && [ -n "$found" ] && printf '%s\n' "$found"
+}
+gpu_name() {
+    case "$(cat "$1/vendor")" in 0x10de) printf 'NVIDIA' ;; 0x1002) printf 'AMD' ;; 0x8086) printf 'Intel' ;; *) printf 'GPU' ;; esac
+    local m; m="$(lspci -s "${1##*/}" 2>/dev/null | sed 's/^[^:]*: //; s/.*\[\(.*\)\].*/\1/')"
+    [ -n "$m" ] && printf ' %s' "$m"
+}
+# Device files of that GPU: its DRM nodes, and for NVIDIA /dev/nvidiaN (minor = the GPU's index).
+nodes() {
+    local d="$1" n
+    for n in "$d"/drm/card* "$d"/drm/renderD*; do [ -e "$n" ] && printf '/dev/dri/%s\n' "${n##*/}"; done
+    if [ "$(cat "$d/vendor")" = 0x10de ]; then
+        n="$(sed -n 's/^Device Minor:[[:space:]]*//p' "/proc/driver/nvidia/gpus/${d##*/}/information" 2>/dev/null)"
+        printf '/dev/nvidia%s\n' "${n:-0}"
+    fi
+}
+holders() {   # program names (pid) holding the GPU's device files open; other users' need root
+    local args=() n p c
+    while read -r n; do args+=(-o -lname "$n"); done < <(nodes "$1")
+    [ "${#args[@]}" -gt 0 ] || return 0
+    find /proc/[0-9]*/fd -maxdepth 1 \( "${args[@]:1}" \) -printf '%h\n' 2>/dev/null | sort -u | while read -r p; do
+        p="${p#/proc/}"; p="${p%/fd}"
+        c="$(cat "/proc/$p/comm" 2>/dev/null)" && [ -n "$c" ] && printf '%s (%s)\n' "$c" "$p"   # gone already: skip
+    done
+}
+
+d="$(dgpu)" || true
+case "${1:-status}" in
+    waybar)
+        [ -n "$d" ] || { echo '{"text":""}'; exit 0; }
+        st="$(cat "$d/power/runtime_status" 2>/dev/null)"
+        if [ "$st" = suspended ] || [ -z "$st" ]; then echo '{"text":"","class":"asleep"}'; exit 0; fi
+        h="$(holders "$d" | cut -d' ' -f1 | sort -u | paste -sd, | sed 's/,/, /g')"
+        tip="$(gpu_name "$d") is awake${h:+: $h}. Click for details."
+        printf '{"text":"\\uf2db","class":"awake","tooltip":"%s"}\n' "$(printf '%s' "$tip" | sed 's/["\\]/\\&/g')"
+        ;;
+    holders)
+        [ -n "$d" ] || die "this PC has one GPU"
+        holders "$d"
+        [ "$(id -u)" = 0 ] || echo "(only your own programs; sudo saintctl gpu holders shows everyone's)" >&2
+        ;;
+    status)
+        [ -n "$d" ] || { echo "One GPU in this PC: nothing to put to sleep."; exit 0; }
+        bdf="${d##*/}"; st="$(cat "$d/power/runtime_status" 2>/dev/null || echo unknown)"
+        echo "$(gpu_name "$d") ($bdf): $st"
+        ctl="$(cat "$d/power/control" 2>/dev/null)"
+        [ "$ctl" = auto ] || echo "  Power management is \"$ctl\", so it can never sleep (expected: auto)"
+        t1="$(cat "$d/power/runtime_suspended_time" 2>/dev/null || echo 0)"
+        echo "  Asleep $(( t1 / 60000 )) min since boot"
+        if [ -r "/proc/driver/nvidia/gpus/$bdf/power" ]; then
+            d3="$(sed -n 's/^Runtime D3 status: *//p' "/proc/driver/nvidia/gpus/$bdf/power")"
+            case "$d3" in
+                *"Not supported"*) echo "  Deep sleep (runtime D3): NOT SUPPORTED: the driver can't power it off, which costs watts all the time. A known NVIDIA driver/kernel regression on some RTX 50 laptops; an update usually fixes it." ;;
+                "") ;;
+                *) echo "  Deep sleep (runtime D3): $d3" ;;
+            esac
+        fi
+        if [ "$st" != suspended ]; then
+            h="$(holders "$d")"
+            if [ -n "$h" ]; then echo "  Held awake by:"; printf '%s\n' "$h" | sed 's/^/    /'
+            else echo "  Nothing of yours holds it; it may be finishing up (it sleeps a few seconds after the last program lets go), or another user's program does (sudo saintctl gpu holders)."; fi
+            # Already awake, so asking the driver costs nothing.
+            if [ "$(cat "$d/vendor")" = 0x10de ] && command -v nvidia-smi >/dev/null 2>&1; then
+                nvidia-smi -q -d POWER -i "$bdf" 2>/dev/null | grep -Ei 'Current Power Limit|Default Power Limit|Max Power Limit' | sed 's/^ */  /' | head -n 3
+            fi
+        fi
+        if [ "$(cat "$d/vendor")" = 0x10de ]; then
+            if systemctl cat nvidia-powerd.service >/dev/null 2>&1; then
+                if systemctl is-active -q nvidia-powerd.service; then echo "  Dynamic Boost (nvidia-powerd): running"
+                else echo "  Dynamic Boost (nvidia-powerd): off (SaintOS runs it in Gaming and Omega mode on mains power)"; fi
+                ls /usr/share/dbus-1/system.d/nvidia-dbus.conf /etc/dbus-1/system.d/nvidia-dbus.conf >/dev/null 2>&1 || \
+                    echo "  Dynamic Boost may not work: nvidia-dbus.conf (its D-Bus permission file) is missing"
+            else
+                echo "  Dynamic Boost (nvidia-powerd): not installed"
+            fi
+        fi
+        ;;
+    -h|--help|help) sed -n '3,/^set -uo/p' "$0" | sed '$d; s/^# \{0,1\}//' ;;
+    *) die "saintctl gpu [status|holders|waybar]" ;;
+esac

@@ -1,3 +1,4 @@
 # Start nvidia-powerd (Dynamic Boost: shifts laptop power between CPU and GPU) only when the NVIDIA
-# driver binds to a GPU, so machines without one don't get a failed service.
+# driver binds to a GPU, so machines without one don't get a failed service. On laptops, saintctl then keeps it
+# running only in Gaming and Omega mode on mains power (saintctl powerd-sync).
 ACTION=="add|bind", SUBSYSTEM=="pci", DRIVER=="nvidia", TAG+="systemd", ENV{SYSTEMD_WANTS}+="nvidia-powerd.service"

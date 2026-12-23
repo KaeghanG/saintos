@@ -1,0 +1,8 @@
+[Unit]
+Description=SaintOS: check the Niri config each time it is saved (saintctl config)
+
+[Path]
+PathChanged=%h/.config/niri/config.kdl
+
+[Install]
+WantedBy=default.target

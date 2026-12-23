@@ -1,0 +1,21 @@
+# Slow disks get a small write cache of their own. Without one, copying to a USB stick or SD card can park
+# gigabytes in RAM: the copy looks finished in seconds, then "safely remove", shutdown or sleep hangs for minutes
+# while it trickles out, and reads elsewhere stall behind it. strict_limit makes the device keep to its own cap
+# even while the system-wide limit (vm.dirty_bytes, 1 GiB in SaintOS) hasn't been reached. The kernel stores the cap
+# as a share of that system-wide limit.
+
+SUBSYSTEM!="block", GOTO="saintos_writeback_end"
+ACTION!="add|change", GOTO="saintos_writeback_end"
+ENV{DEVTYPE}!="disk", GOTO="saintos_writeback_end"
+TEST!="bdi/max_bytes", GOTO="saintos_writeback_end"
+
+# Spinning disks, SD cards / eMMC and anything marked removable: 256 MiB
+ATTR{removable}=="1", ENV{SAINTOS_WB}="268435456"
+KERNEL=="sd[a-z]*", ATTR{queue/rotational}=="1", ENV{SAINTOS_WB}="268435456"
+KERNEL=="mmcblk[0-9]*", ENV{SAINTOS_WB}="268435456"
+# USB disks of any kind: 16 MiB, so unplugging is never a long wait
+ENV{ID_BUS}=="usb", ENV{SAINTOS_WB}="16777216"
+
+ENV{SAINTOS_WB}=="?*", ATTR{bdi/strict_limit}="1", ATTR{bdi/max_bytes}="$env{SAINTOS_WB}"
+
+LABEL="saintos_writeback_end"

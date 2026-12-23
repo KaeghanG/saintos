@@ -34,7 +34,17 @@ def load_catalog():
             if t["id"] not in tweaks:
                 order.append(t["id"])
             tweaks[t["id"]] = t
-    return [tweaks[i] for i in order]
+    return [tweaks[i] for i in order if applies(tweaks[i])]
+
+
+def applies(t):
+    """A tweak with `when` shows only where that command exits 0 (the laptop ones only on laptops)."""
+    if not t.get("when"):
+        return True
+    try:
+        return subprocess.run(["sh", "-c", t["when"]], capture_output=True, timeout=5).returncode == 0
+    except (subprocess.TimeoutExpired, OSError):
+        return False
 
 
 def sh(cmd, timeout=60):
@@ -101,13 +111,17 @@ def apply(t, value):
 # ── command line ────────────────────────────────────────────────────────────────
 
 def cli_list(tweaks):
-    group = None
+    order = []
     for t in tweaks:
-        if t.get("group") != group:
-            group = t.get("group")
+        if t.get("group", "Other") not in order:
+            order.append(t.get("group", "Other"))
+    group = None
+    for t in sorted(tweaks, key=lambda t: order.index(t.get("group", "Other"))):
+        if t.get("group", "Other") != group:
+            group = t.get("group", "Other")
             print(f"\n{group}")
         s = state(t)
-        shown = s if t["kind"] == "choice" else ("on" if s else "off") if s is not None else "?"
+        shown = "?" if s is None else s if t["kind"] == "choice" else ("on" if s else "off")
         print(f"  {t['id']:<12} {shown:<10} [{t.get('grade', '?')}] {t.get('title', '')}")
     print("\nChange one: saintctl tweaks set ID on|off|VALUE    Grades: A proven, B good evidence, C mixed")
 

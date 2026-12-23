@@ -1,0 +1,256 @@
+#!/bin/bash
+# summary: Performance guard: re-measure after each update, offer a rollback if it got slower
+#
+# saintctl guard               the reference measurement and the last check
+# saintctl guard baseline      measure now and keep it as the reference (about a minute)
+# saintctl guard check         measure now and compare with the reference
+# saintctl guard accept        make the last check the new reference (you changed something on purpose)
+# saintctl guard history       every check so far
+# saintctl guard on | off      check by itself after each update (on unless you turn it off)
+#
+# What it measures, three times each: CPU speed on one core and on all cores (a fixed compression job), how long
+# a woken thread waits while the CPU is busy (what kernel and scheduler changes move), and GPU frame times (average
+# FPS and 1% lows of vkcube on the game GPU, through saint-game). It runs in Gaming mode, on AC power, with no game
+# open. It catches real regressions, such as a slower kernel or driver, clocks stuck low or a broken GPU path; it
+# can't see a 1-2% change in one particular game.
+#
+# After `saintctl update` makes a new system state, the first login after the next reboot runs a check by itself.
+# If something got slower by more than the noise, a notification says what and which packages changed, and offers
+# to go back to the state from before the update (saintctl rollback). Nothing is rolled back without you.
+set -uo pipefail
+. /usr/libexec/saintos/lib.sh
+
+BASE="${XDG_DATA_HOME:-$HOME/.local/share}/saintos/guard"
+STATE="${XDG_STATE_HOME:-$HOME/.local/state}/saintos"
+PENDING="$STATE/guard-pending"
+OFF="$STATE/guard-off"
+LAST="$BASE/last-check"
+RUN="${XDG_RUNTIME_DIR:-/tmp}/saintos"
+BENCH=/usr/libexec/saintos/guard-bench.py
+
+usage() { sed -n '3,19p' "$0" | sed 's/^# \{0,1\}//'; }
+
+active_state() { moss state get-active 2>/dev/null | tr -dc '0-9'; }
+on_ac() {
+    local s mains=0
+    for s in /sys/class/power_supply/*; do
+        [ "$(cat "$s/type" 2>/dev/null)" = Mains ] || continue
+        mains=1
+        [ "$(cat "$s/online" 2>/dev/null)" = 1 ] && return 0
+    done
+    [ "$mains" = 0 ]   # a desktop has no Mains entry at all
+}
+game_running() {
+    local pid
+    [ -r "$RUN/game-profile" ] || return 1
+    pid="$(sed -n 's/^PID=//p' "$RUN/game-profile")"
+    [ -n "$pid" ] && [ -d "/proc/$pid" ]
+}
+current_mode() { local m=""; [ -r "${XDG_RUNTIME_DIR:-/tmp}/saintctl-mode" ] && read -r m _ < "${XDG_RUNTIME_DIR:-/tmp}/saintctl-mode"; echo "${m:-balanced}"; }
+
+# One vkcube run through saint-game with every frame logged; tries the present modes that don't wait for
+# the display (mailbox, immediate) before falling back to normal vsync.
+gpu_run() {
+    local dir="$1" pm started rc
+    for pm in 1 0 2; do
+        rm -rf "$dir"; mkdir -p "$dir"
+        started=$SECONDS
+        SAINT_GAME_ID=saintos-guard SAINT_FRAMELOG="$dir" SAINT_FPS_CAP=0 SAINT_FRAMEGEN=0 \
+            MANGOHUD_CONFIG="no_display,fps_limit=0,autostart_log=2,log_duration=10" \
+            timeout 16 saint-game vkcube --present_mode "$pm" >/dev/null 2>&1
+        rc=$?
+        if [ "$rc" = 124 ] || [ $(( SECONDS - started )) -ge 10 ]; then
+            sleep 2
+            echo "$pm"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# measure DIR: run every probe, write DIR/result.json and DIR/packages.txt
+measure() {
+    local out="$1" gpu="{}" g1 g2 pm=""
+    mkdir -p "$out"
+    command -v python3 >/dev/null 2>&1 || die "the guard needs python3"
+    on_ac || die "plug in the charger first: on battery the CPU and GPU run slower on purpose, so results wouldn't compare"
+    game_running && die "a game is running; measure when it's closed"
+    MODE_BEFORE="$(current_mode)"
+    trap 'saintctl mode "$MODE_BEFORE" >/dev/null 2>&1' EXIT
+    saintctl mode gaming >/dev/null 2>&1 || note "couldn't switch to Gaming mode; measuring in $MODE_BEFORE"
+    sleep 3
+    echo "Measuring the CPU (about 30 s)..."
+    python3 "$BENCH" cpu --runs 3 > "$out/cpu.json" || die "the CPU measurement failed"
+    if [ -n "${WAYLAND_DISPLAY:-}" ] && command -v vkcube >/dev/null 2>&1; then
+        echo "Measuring the GPU (a test window opens twice, about 35 s)..."
+        if pm="$(gpu_run "$out/gpu1")" && gpu_run "$out/gpu2" >/dev/null; then
+            g1="$(python3 "$BENCH" frames "$out/gpu1")"; g2="$(python3 "$BENCH" frames "$out/gpu2")"
+            gpu="$(python3 -c 'import json,sys; a,b=(json.loads(x) for x in sys.argv[1:3]); print(json.dumps({k:[a[k],b[k]] for k in ("gpu_avg","gpu_low") if k in a and k in b}))' "$g1" "$g2")"
+            [ "$gpu" = "{}" ] && note "MangoHud wrote no frame log, so the GPU part is left out"
+        else
+            note "vkcube didn't run, so the GPU part is left out"
+        fi
+    else
+        note "no desktop session (or no vkcube), so the GPU part is left out"
+    fi
+    saintctl mode "$MODE_BEFORE" >/dev/null 2>&1
+    trap - EXIT
+    python3 "$BENCH" packages > "$out/packages.txt" 2>/dev/null || true
+    python3 - "$out" "$gpu" "$(active_state)" "$(uname -r)" "$pm" <<'PY'
+import json, os, sys, time
+out, gpu, state, kernel, pm = sys.argv[1:6]
+probes = json.load(open(os.path.join(out, "cpu.json")))
+probes.update(json.loads(gpu))
+json.dump({"version": 1, "time": int(time.time()), "state": state, "kernel": kernel, "mode": "gaming",
+           "power": "ac", "present_mode": pm, "probes": probes}, open(os.path.join(out, "result.json"), "w"), indent=1)
+PY
+}
+
+show_result() {
+    python3 - "$1/result.json" <<'PY'
+import json, statistics, sys, time
+r = json.load(open(sys.argv[1]))
+p = r["probes"]
+print(f"  measured {time.strftime('%Y-%m-%d %H:%M', time.localtime(r['time']))}, state #{r['state'] or '?'}, kernel {r['kernel']}")
+names = {"cpu1": "CPU one core MB/s", "cpuN": "CPU all cores MB/s", "lat": "wake-up delay us", "gpu_avg": "GPU avg FPS", "gpu_low": "GPU 1% low FPS"}
+print("  " + ", ".join(f"{names[k]} {statistics.median(v):.0f}" for k, v in p.items() if k in names and v))
+PY
+}
+
+cmd_baseline() {
+    local tmp="$BASE/baseline.new"
+    rm -rf "$tmp"
+    measure "$tmp" || exit 1
+    rm -rf "$BASE/baseline"; mv "$tmp" "$BASE/baseline"
+    echo "Reference saved:"; show_result "$BASE/baseline"
+    [ -e "$OFF" ] || echo "After each update and reboot, the guard compares with this by itself."
+}
+
+# check [BEFORE AFTER]: measure and compare; exit 3 when slower
+cmd_check() {
+    [ -f "$BASE/baseline/result.json" ] || die "no reference yet: saintctl guard baseline"
+    local dir="$BASE/checks/$(date +%Y%m%d-%H%M%S)" rc
+    measure "$dir" || exit 1
+    python3 "$BENCH" compare "$BASE/baseline" "$dir" > "$dir/compare.txt"
+    rc=$?
+    grep -v '^VERDICT=' "$dir/compare.txt"
+    printf 'DIR=%s\nBEFORE=%s\nAFTER=%s\nVERDICT=%s\n' "$dir" "${1:-}" "${2:-}" \
+        "$(sed -n 's/^VERDICT=//p' "$dir/compare.txt")" > "$LAST"
+    if [ "$rc" = 3 ]; then echo "Slower than the reference."; elif [ "$rc" = 0 ]; then echo "No slowdown."; fi
+    return "$rc"
+}
+
+cmd_status() {
+    if [ -f "$BASE/baseline/result.json" ]; then echo "Reference:"; show_result "$BASE/baseline"
+    else echo "No reference measurement yet. Make one (about a minute, on AC power): saintctl guard baseline"; fi
+    if [ -e "$OFF" ]; then echo "Checks after updates: off (saintctl guard on)"
+    else echo "Checks after updates: on"; fi
+    if [ -f "$PENDING" ]; then
+        # shellcheck source=/dev/null
+        . "$PENDING"
+        echo "Waiting to check state #${AFTER:-?} (from the update on $(date -d "@${TIME:-0}" '+%Y-%m-%d %H:%M')) after a reboot, on AC power."
+    fi
+    if [ -f "$LAST" ]; then
+        # shellcheck source=/dev/null
+        . "$LAST"
+        echo; echo "Last check ($(basename "$DIR")): ${VERDICT:-?}"
+        grep -v '^VERDICT=' "$DIR/compare.txt" 2>/dev/null | sed 's/^/  /'
+    fi
+}
+
+cmd_history() {
+    shopt -s nullglob
+    local d any=0
+    for d in "$BASE"/checks/*/; do
+        any=1
+        printf '%s  %s\n' "$(basename "$d")" "$(sed -n 's/^VERDICT=//p' "$d/compare.txt" 2>/dev/null)"
+    done
+    [ "$any" = 1 ] || echo "No checks yet."
+}
+
+cmd_accept() {
+    [ -f "$LAST" ] || die "no check to accept yet"
+    # shellcheck source=/dev/null
+    . "$LAST"
+    [ -f "$DIR/result.json" ] || die "the last check's results are gone"
+    rm -rf "$BASE/baseline"; cp -a "$DIR" "$BASE/baseline"; rm -f "$BASE/baseline/compare.txt"
+    echo "The check from $(basename "$DIR") is the reference now."
+}
+
+cmd_rollback() {
+    [ -f "$LAST" ] || die "no check yet"
+    # shellcheck source=/dev/null
+    . "$LAST"
+    grep -v '^VERDICT=' "$DIR/compare.txt" 2>/dev/null
+    [ -n "${BEFORE:-}" ] || die "this check didn't come from an update, so there's no state to go back to (see: saintctl rollback)"
+    echo "Going back to state #$BEFORE, the system from before that update."
+    exec saintctl rollback to "$BEFORE"
+}
+
+# mark BEFORE AFTER: called by saintctl update after it made a new state
+cmd_mark() {
+    [ -e "$OFF" ] && return 0
+    [ -f "$BASE/baseline/result.json" ] || return 0
+    mkdir -p "$STATE"
+    printf 'BEFORE=%s\nAFTER=%s\nTIME=%s\n' "$1" "$2" "$(date +%s)" > "$PENDING"
+    echo "Performance guard checks the new state after you reboot (on AC power)."
+}
+
+# auto: the user timer. Checks a pending update when the time is right; quiet otherwise.
+cmd_auto() {
+    [ -f "$PENDING" ] || exit 0
+    if [ -e "$OFF" ] || [ ! -f "$BASE/baseline/result.json" ]; then rm -f "$PENDING"; exit 0; fi
+    # shellcheck source=/dev/null
+    . "$PENDING"
+    local now btime
+    now="$(date +%s)"; btime="$(awk '/^btime/ { print $2 }' /proc/stat)"
+    [ $(( now - ${TIME:-0} )) -lt 604800 ] || { rm -f "$PENDING"; exit 0; }   # a week: give up
+    [ "${btime:-0}" -gt "${TIME:-0}" ] || exit 0                               # the new kernel needs a reboot
+    [ "${SAINTOS_SESSION:-}" = couch ] && exit 0                               # not in couch mode: wait for the desktop
+    [ "$(active_state)" = "${AFTER:-}" ] || { rm -f "$PENDING"; exit 0; }     # rolled back or changed since
+    on_ac || exit 0
+    game_running && exit 0
+    [ -n "${WAYLAND_DISPLAY:-}" ] || exit 0
+    [ -e "$RUN/tune" ] && exit 0
+    saint_notify -t 10000 "Performance guard" "Checking the update's speed: about a minute, with a test window. Leave the PC for a moment."
+    sleep 12
+    game_running && exit 0
+    rm -f "$PENDING"
+    ( cmd_check "$BEFORE" "$AFTER" ) > "$STATE/guard-auto.log" 2>&1
+    case $? in
+        0)
+            saint_notify "Performance guard: no slowdown" "State #$AFTER is as fast as the reference. Details: saintctl guard"
+            ;;
+        3)
+            local what choice
+            . "$LAST"
+            what="${VERDICT#slower: }"
+            choice="$(notify-send -a SaintOS -u critical -w -A rollback="Roll back to #$BEFORE" -A details="Details" \
+                -A keep="Keep, it's fine" "Performance guard: slower after the update" \
+                "$what. Rolling back returns to state #$BEFORE." 2>/dev/null)"
+            case "$choice" in
+                rollback) setsid -f alacritty --hold -e saintctl guard rollback >/dev/null 2>&1 ;;
+                details) setsid -f alacritty --hold -e saintctl guard >/dev/null 2>&1 ;;
+                keep) cmd_accept >/dev/null ;;
+            esac
+            ;;
+        *)
+            saint_notify "Performance guard" "The check couldn't finish; see $STATE/guard-auto.log"
+            ;;
+    esac
+}
+
+case "${1:-status}" in
+    status|"") cmd_status ;;
+    baseline) cmd_baseline ;;
+    check) cmd_check ;;
+    accept) cmd_accept ;;
+    history) cmd_history ;;
+    rollback) cmd_rollback ;;
+    on) rm -f "$OFF"; echo "Checks after updates: on" ;;
+    off) mkdir -p "$STATE"; touch "$OFF"; rm -f "$PENDING"; echo "Checks after updates: off" ;;
+    mark) shift; cmd_mark "${1:?}" "${2:?}" ;;
+    auto) cmd_auto ;;
+    -h|--help|help) usage ;;
+    *) die "unknown: saintctl guard ${1} (see: saintctl guard --help)" ;;
+esac

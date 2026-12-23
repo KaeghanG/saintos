@@ -20,7 +20,33 @@ sudo env PATH="$PATH" STONE_CACHE=/var/cache/stones ./build-iso.sh -y -c zstd3 -
 ```
 
 The ISO, its package list and sha256 land in `out/`. Only one build runs at a time
-(`/run/lock/<id>-iso.lock`), and the work folder is unmounted before anything in it is deleted.
+(`/run/lock/<id>-iso.lock`), and the work folder is unmounted before anything in it is deleted. To build a test ISO
+while a long package build holds that lock, give the second build its own of everything:
+
+```bash
+sudo env PATH="$PATH" ISO_LOCK=/run/lock/saintos-iso-test.lock BROOT=/var/cache/saintos/broot-2 OUTPUT=saintos-test-x86_64 \
+    ./build-iso.sh -y -c zstd3 -r unstable -t /var/tmp/saintos-test
+```
+
+The work folder peaks near 25 GB (the whole system uncompressed); the finished ISO is about 4.3 GB.
+
+SaintOS's own package builds (`recipes/`) take long, so the ISO build doesn't redo them. Build them once, in
+this order, and every later ISO picks them up from `/var/cache/saintos/extra-stones`:
+
+```bash
+sudo env PATH="$PATH" ./package/build-recipe.sh niri                                    # ~1 h
+sudo env PATH="$PATH" ./package/build-recipe.sh linux-saintos                           # hours
+sudo env PATH="$PATH" ./package/build-recipe.sh nvidia-open-gpu-kernel-modules-saintos  # needs linux-saintos
+sudo env PATH="$PATH" ./package/build-recipe.sh gjallarhorn  # ~10 min
+sudo env PATH="$PATH" ./package/build-recipe.sh elephant     # ~15 min
+```
+
+They build against the same aerynOS channel as the image, in boulder's build root from `package/build-package.sh`.
+Gjallarhorn builds from the GitHub commit pinned in `recipes/gjallarhorn/COMMIT`, or from another commit
+(`GJALLARHORN_COMMIT`), a checkout (`GJALLARHORN_SRC`, uncommitted changes included) or a source tarball; its
+build downloads Electron and the npm packages. The packages listed in
+`pkglist-saintos` (Gjallarhorn) go into the image; the speed kernel and its modules only sit in the image's
+repository until someone runs `saintctl kernel install saintos`.
 
 | File | What it is |
 |---|---|
@@ -28,14 +54,28 @@ The ISO, its package list and sha256 land in `out/`. Only one build runs at a ti
 | `pkglist` | Packages, one per line (names checked with `moss pkg info`) |
 | `post-install.sh` | Runs inside the image: branding, live user, services |
 | `rootfs/` | The SaintOS files (configs, `saintctl`, `saint-install`, themes, splash) |
-| `package/` | Turns `rootfs/` into the `saintos-desktop` moss package, served from a repository inside the image |
-| `tools/` | Generators for the boot splash (`make-splash.py`) |
+| `package/` | Turns `rootfs/` into the `saintos-desktop` moss package, served from a repository inside the image; `build-recipe.sh` builds the recipes below into it |
+| `pkglist-saintos` | SaintOS's own builds that go into the image (when built) |
+| `recipes/` | SaintOS's own packages: Gjallarhorn, elephant (walker's backend, rebuilt whole), Niri with explicit sync, the speed kernel `linux-saintos` and its NVIDIA modules. The last two are written by `prepare.sh` from aerynOS's recipe at the commit in `recipes/AERYNOS_COMMIT` |
+| `tools/` | Generator for the boot splash (`make-splash.py`, from the Stained Glass emblem; the theme art itself comes from `assets/make-theme-art.py`) |
 | `branding.conf` | Name, ID, version and ISO label |
 
 ## Design decisions
 
-- **One kernel, `linux-stable`.** `nvidia-graphics-driver` pulls in the stable-kernel NVIDIA modules, and
-  aerynOS's `linux-gaming` has the same scheduler config (it only adds handheld patches).
+- **`linux-stable` by default, the speed kernel opt-in.** `nvidia-graphics-driver` pulls in the stable-kernel
+  NVIDIA modules, and aerynOS's `linux-gaming` has the same scheduler config (it only adds handheld patches).
+  `linux-saintos` is `linux-stable` with Clang ThinLTO and `-march=x86-64-v3`. It isn't the default because
+  older CPUs can't boot it and measured gains from either change are small (a few percent at most). ThinLTO
+  with BTF switches Rust off in Kconfig; sched_ext needs BTF, and Rust's only user in this config is the panic
+  QR code. An AutoFDO profile needs branch records (Intel LBR, AMD BRS) from real hardware, so that comes later.
+- **Niri with explicit sync.** NVIDIA's driver needs `linux-drm-syncobj-v1` for native Wayland games to run at
+  full speed. Upstream Niri doesn't have it yet; `recipes/niri` is aerynOS's recipe plus pull request #3956,
+  ported to the 26.04 release (only imports and the handler registration changed). The local repository's
+  priority keeps this Niri installed over aerynOS's, until it's rebuilt for a newer Niri.
+- **elephant built in one piece.** aerynOS's repository has the elephant program at 2.22.0 but its provider
+  plugins at 2.22.1, built by a newer Go; elephant refuses to load those, so walker's calculator, clipboard
+  history, emoji, files and web search quietly stop working. `recipes/elephant` is aerynOS's recipe with the
+  release raised, so the program and every plugin come from one build. Drop it once aerynOS republishes.
 - **Config lives in `/etc`.** A moss state switch rebuilds `/usr` from package data, so the overlay is applied
   after the build's state rollback, and everything with an `/etc` location goes there.
 - **No sched_ext scheduler at boot.** aerynOS starts `scx_lavd --autopower`; 2026 tests on Intel hybrid laptops

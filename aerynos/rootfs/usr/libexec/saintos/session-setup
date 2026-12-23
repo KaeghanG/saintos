@@ -13,3 +13,8 @@ else
     want='# Written by SaintOS at login: nothing needed on this machine.'
 fi
 [ "$(cat "$f" 2>/dev/null)" = "$want" ] || printf '%s\n' "$want" > "$f"
+
+# A config swapped at login for the last working one (saintctl config): say so once Niri is up.
+/usr/libexec/saintos/cmd/config notice >/dev/null 2>&1 &
+# Started on battery: Battery mode now, not only at the next unplug (saintctl battery auto off stops it).
+ls -d /sys/class/power_supply/BAT* >/dev/null 2>&1 && (sleep 5; /usr/libexec/saintos/cmd/battery apply) >/dev/null 2>&1 &

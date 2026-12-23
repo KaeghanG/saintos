@@ -1,0 +1,7 @@
+[Unit]
+Description=SaintOS: check the Niri config and keep it if it works (saintctl config)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/saintctl config check
+Nice=10

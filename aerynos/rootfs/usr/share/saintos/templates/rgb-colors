@@ -1,0 +1,3 @@
+# Written by `saintctl theme` for `saintctl rgb`: the colors of the @THEME_NAME@ theme (@LIGHT@ light).
+ACCENT=@ACCENT_HEX@
+SECOND=@SECOND_HEX@

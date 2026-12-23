@@ -87,9 +87,10 @@ echo ">>> Building ${NAME} v${VERSION} (${ID})"
 echo ">>> Channel: ${CHANNEL}, Compression: ${COMPRESSOR}"
 
 # --- Safety lock ---
-# Only one build at a time: a second one would wipe the first one's work folder mid-build.
+# Only one build at a time: a second one would wipe the first one's work folder mid-build. A second build with
+# its own work folder (-t), output name (OUTPUT=) and build root (BROOT=) can take its own lock with ISO_LOCK=.
 mkdir -p /run/lock
-exec 9>"/run/lock/${ID}-iso.lock"
+exec 9>"${ISO_LOCK:-/run/lock/${ID}-iso.lock}"
 flock -n 9 || die "Another build is already running (locked)."
 
 # --- TMPFS ---
@@ -119,7 +120,9 @@ trap cleanup EXIT INT TERM
 # --- Binary prerequisites ---
 BINARIES=(
     fallocate
+    mkfs.ext4
     mkfs.vfat
+    truncate
     mksquashfs
     moss
     mount
@@ -169,6 +172,16 @@ build() {
     mkdir -pv "${CACHE}"
     mkdir -pv "${BOOT}"
     mkdir -pv "${MOUNT}" "${AFSDIR}"
+    # The image root gets a loop-mounted filesystem of its own. moss's boot sync (blsforme) looks for an EFI
+    # partition on the disk holding the root it installs into. In a plain folder that is the build host's own
+    # disk, and it put aerynOS's systemd-boot and kernel on the host's ESP, which then couldn't boot. With no
+    # partition table behind the root it finds no ESP and skips; the live ISO makes its own boot files below.
+    truncate -s "${ROOTFS_SIZE:-48G}" "${TMPFS}/aerynosfs.img"
+    mkfs.ext4 -q -F -L saintos-build "${TMPFS}/aerynosfs.img"
+    mount -o loop "${TMPFS}/aerynosfs.img" "${AFSDIR}"
+    findmnt -n -o SOURCE "${AFSDIR}" | grep -q '^/dev/loop' \
+        || die_and_cleanup "The image root isn't on its own loop filesystem; refusing to run moss on it."
+    rmdir "${AFSDIR}/lost+found"
     chown -Rc root:root "${MOUNT}" "${AFSDIR}"
     chmod -Rc u=rwX,g=rX,o=rX "${MOUNT}" "${AFSDIR}"
 
@@ -194,20 +207,29 @@ build() {
     # Package list (only pkglist, no base overlays), plus SaintOS's own package
     readarray -t PACKAGES < <(read_pkglist "${WORK}/pkglist")
     PACKAGES+=(saintos-desktop)
+    # SaintOS's own builds that belong in the image (pkglist-saintos), when they have been built.
+    local own extra="${SAINTOS_EXTRA_STONES:-/var/cache/saintos/extra-stones}"
+    while read -r own; do
+        if [ -s "${extra}/${own}.list" ]; then
+            PACKAGES+=("${own}")
+        else
+            echo "WARNING: ${own} isn't built (sudo ./package/build-recipe.sh ${own}); the image goes without it."
+        fi
+    done < <(read_pkglist "${WORK}/pkglist-saintos")
     # The boot splash goes into every initrd (the dracut trigger's and the live one), so pick it before
     # anything is installed; the /etc overlay only comes at the end.
     mkdir -p "${AFSDIR}/etc/plymouth"
     cp "${WORK}/rootfs/etc/plymouth/plymouthd.conf" "${AFSDIR}/etc/plymouth/plymouthd.conf"
 
     echo ">>> Installing ${#PACKAGES[@]} packages to ${AFSDIR}/ ..."
-    du -csx -BM "${TMPFS}"
+    du -csx -BM "${TMPFS}" "${AFSDIR}"
     time "${MOSS[@]}" pkg add -y "${PACKAGES[@]}" || die_and_cleanup "Installing packages failed!"
     # Point the SaintOS repo at its path inside the image (it was the host path for the build).
     sed -i "s|file://${AFSDIR}/var/lib/saintos/repo/|file:///var/lib/saintos/repo/|" \
         "${AFSDIR}"/etc/moss/repo.d/saintos.kdl || die_and_cleanup "Fixing the SaintOS repo path failed!"
     grep -q 'file:///var/lib/saintos/repo/stone.index' "${AFSDIR}"/etc/moss/repo.d/saintos.kdl \
         || die_and_cleanup "SaintOS repo entry has an unexpected format: $(cat "${AFSDIR}"/etc/moss/repo.d/saintos.kdl)"
-    du -csx -BM "${TMPFS}"
+    du -csx -BM "${TMPFS}" "${AFSDIR}"
 
     # Basic systemd environment
     echo ">>> Set up basic environment in ${AFSDIR}/ ..."
@@ -240,7 +262,7 @@ build() {
     readarray -t initrd < "${WORK}/initrdlist"
     if test -f "${WORK}/initrdlist" && [[ -s "${WORK}/initrdlist" ]]; then
         echo ">>> Install dracut packages ..."
-        du -csx -BM "${TMPFS}"
+        du -csx -BM "${TMPFS}" "${AFSDIR}"
         time "${MOSS[@]}" pkg add "${initrd[@]}" -y || die_and_cleanup "Failed to install initrd packages!"
 
         echo ">>> Regenerate dracut initrd..."
@@ -280,6 +302,10 @@ linux /kernel
 initrd /initrd
 options root=live:LABEL=${ISO_LABEL} rd.live.image ro rd.live.overlay.overlayfs=1 overlay.redirect_dir=on overlay.redirect_always_follow=on radeon.si_support=0 radeon.cik_support=0 amdgpu.si_support=1 amdgpu.cik_support=1 rd.lvm=0 rd.luks=0 rd.md=0 rd.dm=0 rd.multipath=0 plymouth.use-simpledrm quiet splash
 EOF
+    # A second entry starts the live session in couch mode: Gjallarhorn full screen, for a controller
+    # (saintos.session=couch, read by /usr/libexec/saintos/niri-session).
+    sed -e 's/^title \(.*\) (live)$/title \1 (live, couch mode)/' -e 's/^options .*/& saintos.session=couch/' \
+        "${TMPFS}/live-os.conf" > "${TMPFS}/live-os-couch.conf"
 
     # --- State rollback / prune ---
     echo ">>> Roll back and prune moss state ..."
@@ -334,7 +360,7 @@ EOF
 
     echo ">>> Build squashfs image..."
     mkdir -pv "${TMPFS}/root/LiveOS/"
-    du -csx -BM "${TMPFS}"
+    du -csx -BM "${TMPFS}" "${AFSDIR}"
     # The table entry is a compressor name plus its options ("zstd -Xcompression-level 3"): split it.
     read -ra comp_args <<< "${COMPRESSION_ARGS[$COMPRESSOR]}"
     time mksquashfs "${AFSDIR}"/* "${AFSDIR}/.moss" "${TMPFS}/root/LiveOS/squashfs.img" \
@@ -343,7 +369,7 @@ EOF
 
     # --- EFI image ---
     echo ">>> Create and mount the EFI image..."
-    EFI_SIZE=$(du -c "${BOOT}/bootx64.efi" "${BOOT}/kernel" "${BOOT}/initrd" "${TMPFS}/live-os.conf" | grep total | awk '{print $1}')
+    EFI_SIZE=$(du -c "${BOOT}/bootx64.efi" "${BOOT}/kernel" "${BOOT}/initrd" "${TMPFS}/live-os.conf" "${TMPFS}/live-os-couch.conf" | grep total | awk '{print $1}')
     EFI_SIZE=$((EFI_SIZE + 1024))
     fallocate -l "${EFI_SIZE}"K "${TMPFS}/efi.img"
     mkfs.vfat -F 16 "${TMPFS}/efi.img" -n EFIBOOTISO
@@ -355,6 +381,7 @@ EOF
     sync
     mkdir -pv "${MOUNT}/loader/entries/"
     cp -v "${TMPFS}/live-os.conf" "${MOUNT}/loader/entries/live-os.conf"
+    cp -v "${TMPFS}/live-os-couch.conf" "${MOUNT}/loader/entries/live-os-couch.conf"
     printf 'timeout 3\ndefault live-os.conf\n' > "${MOUNT}/loader/loader.conf"
     cp -v "${BOOT}/kernel" "${MOUNT}/"
     cp -v "${BOOT}/initrd" "${MOUNT}/"

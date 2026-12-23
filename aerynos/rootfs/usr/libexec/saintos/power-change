@@ -1,0 +1,19 @@
+#!/bin/bash
+# Plugged in or unplugged (udev, through saintos-power-change.service): tell each logged-in session, whose
+# saintos-power.service runs `saintctl battery apply` (Battery mode on battery, the mode from before on mains).
+# Batteries send "change" events all the time, so this acts only when the mains state really flips.
+set -uo pipefail
+PATH=/usr/sbin:/usr/bin
+ls /sys/class/power_supply/BAT* >/dev/null 2>&1 || exit 0   # no battery: nothing to switch
+state=battery
+for p in /sys/class/power_supply/*; do
+    [ "$(cat "$p/type" 2>/dev/null)" = Battery ] && continue
+    [ "$(cat "$p/online" 2>/dev/null)" = 1 ] && state=mains
+done
+mkdir -p /run/saintos
+[ "$(cat /run/saintos/power-state 2>/dev/null)" = "$state" ] && exit 0
+printf '%s\n' "$state" > /run/saintos/power-state
+loginctl list-users --no-legend 2>/dev/null | while read -r uid user _; do
+    [ "${uid:-0}" -ge 1000 ] 2>/dev/null || continue
+    systemctl --machine="$user@.host" --user start --no-block saintos-power.service 2>/dev/null || true
+done

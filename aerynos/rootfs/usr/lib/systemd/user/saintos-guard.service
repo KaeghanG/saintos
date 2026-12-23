@@ -1,0 +1,7 @@
+[Unit]
+Description=SaintOS Performance guard: check the speed of a new system state
+After=graphical-session.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/saintctl guard auto

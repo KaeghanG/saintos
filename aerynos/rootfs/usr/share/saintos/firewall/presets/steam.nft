@@ -1,0 +1,5 @@
+# Steam: Remote Play and game transfers between PCs on your network (from your network only)
+add rule inet saintos allow ip saddr @lan4 udp dport 27031-27036 accept
+add rule inet saintos allow ip6 saddr @lan6 udp dport 27031-27036 accept
+add rule inet saintos allow ip saddr @lan4 tcp dport { 27036, 27037, 27040 } accept
+add rule inet saintos allow ip6 saddr @lan6 tcp dport { 27036, 27037, 27040 } accept

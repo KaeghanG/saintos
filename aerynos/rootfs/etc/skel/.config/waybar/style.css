@@ -39,13 +39,14 @@ tooltip label { color: @fg; }
 }
 
 #window, #tray, #pulseaudio, #network, #bluetooth, #cpu, #memory, #battery,
-#custom-updates, #custom-nightlight, #custom-notifications {
+#custom-updates, #custom-nightlight, #custom-notifications, #custom-dgpu {
     padding: 0 8px;
 }
 
 #custom-updates { color: @accent_bright; }
 #custom-nightlight.on { color: @warn; }
 #custom-nightlight.off { color: @fg_dim; }
+#custom-dgpu.awake { color: @warn; }
 #custom-notifications { color: @fg_dim; }
 #custom-notifications.notification,
 #custom-notifications.dnd-notification { color: @accent_bright; }
@@ -58,6 +59,7 @@ tooltip label { color: @fg; }
     background: alpha(@accent, 0.18);
 }
 #custom-saintos.gaming { color: @bg; background: @accent; }
+#custom-saintos.omega { color: @bg; background-color: @accent; background-image: linear-gradient(90deg, @accent, @second); font-weight: bold; }
 #custom-saintos.battery { color: @ok; background: alpha(@ok, 0.15); }
 
 #pulseaudio.muted { color: @fg_dim; }

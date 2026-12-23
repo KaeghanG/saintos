@@ -1,0 +1,4 @@
+#!/bin/bash
+# gpu-screen-recorder runs this after saving a clip: $1 is the file.
+command -v notify-send >/dev/null 2>&1 || exit 0
+notify-send -a SaintOS "Replay saved" "${1/#$HOME/\~}" 2>/dev/null || true

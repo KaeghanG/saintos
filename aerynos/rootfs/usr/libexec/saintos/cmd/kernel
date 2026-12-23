@@ -1,8 +1,9 @@
 #!/bin/bash
-# summary: Kernels: list, install another (lts, gaming), pick which one boots
+# summary: Kernels: list, install another (saintos speed kernel, lts, gaming), pick which one boots
 #
 # saintctl kernel                  kernels installed, the running one, and the boot menu entries
-# saintctl kernel install FLAVOR   add a kernel: stable (newest), lts (long-term, steadier), gaming (handheld patches)
+# saintctl kernel install FLAVOR   add a kernel: saintos (speed: ThinLTO, x86-64-v3), stable (newest),
+#                                  lts (long-term, steadier), gaming (handheld patches)
 # saintctl kernel remove FLAVOR    remove one (never the running kernel or the last one)
 # saintctl kernel default ENTRY    boot this entry by default (an ID from `saintctl kernel`)
 #
@@ -10,9 +11,33 @@
 set -uo pipefail
 . /usr/libexec/saintos/lib.sh
 
-FLAVORS="stable lts gaming"
+FLAVORS="stable lts gaming saintos"
 has_nvidia() { grep -qx 0x10de /sys/class/drm/card*/device/vendor 2>/dev/null; }
 
+# The speed kernel is built for x86-64-v3: AVX2, BMI1/2, FMA, F16C, LZCNT, MOVBE, XSAVE.
+cpu_has_v3() {
+    local flags f
+    flags=" $(grep -m1 '^flags' /proc/cpuinfo | cut -d: -f2) "
+    for f in avx avx2 bmi1 bmi2 f16c fma abm movbe xsave; do
+        [[ "$flags" == *" $f "* ]] || { echo "$f"; return 1; }
+    done
+}
+
+# NVIDIA's modules for the speed kernel come from SaintOS, the driver from aerynOS: say so when they part.
+nvidia_mismatch() {
+    local drv lib kdir mod
+    lib="$(ls /usr/lib/libnvidia-glcore.so.* 2>/dev/null | head -n 1)"
+    [ -n "$lib" ] || return 0
+    drv="${lib##*.so.}"
+    for kdir in /usr/lib/modules/*.saintos; do
+        [ -d "$kdir" ] || continue
+        mod="$(modinfo -k "${kdir##*/}" -F version nvidia 2>/dev/null || true)"
+        if [ -n "$mod" ] && [ "$mod" != "$drv" ]; then
+            echo "Warning: the speed kernel's NVIDIA modules are $mod but the driver is $drv."
+            echo "         Boot another kernel until SaintOS ships matching modules."
+        fi
+    done
+}
 installed_pkgs() {
     # Names of installed packages, one per line.
     moss_installed_names
@@ -35,6 +60,7 @@ case "${1:-list}" in
         echo -n "Installed: "
         for f in $FLAVORS; do grep -qx "linux-$f" <<<"$have" && echo -n "$f "; done
         echo
+        if grep -qx linux-saintos <<<"$have" && has_nvidia; then nvidia_mismatch; fi
         if command -v bootctl >/dev/null 2>&1; then
             echo
             echo "Boot entries (* = default):"
@@ -46,10 +72,14 @@ case "${1:-list}" in
     install)
         check_flavor "${2:-}"
         [ -e /etc/saintos/live-session ] && die "the live session can't change kernels"
+        if [ "$2" = saintos ]; then
+            missing="$(cpu_has_v3)" || die "this CPU lacks $missing, which the speed kernel (x86-64-v3) needs"
+        fi
         mapfile -t pkgs < <(pkgs_for "$2")
         echo "Installing: ${pkgs[*]}"
         sudo moss pkg add "${pkgs[@]}" || die "install failed"
-        echo "Done. It's in the boot menu now (hold Space while booting), or: saintctl kernel default ENTRY"
+        echo "Done. It's in the boot menu now (hold Space while booting). To boot it every time:"
+        echo "  saintctl kernel default ENTRY    (the IDs are listed by: saintctl kernel)"
         ;;
     remove)
         check_flavor "${2:-}"
@@ -67,6 +97,6 @@ case "${1:-list}" in
         [ -n "${2:-}" ] || die "name the entry ID (see: saintctl kernel)"
         sudo bootctl set-default "$2" && echo "Default boot entry: $2"
         ;;
-    -h|--help|help) sed -n '3,9p' "$0" | sed 's/^# \{0,1\}//' ;;
-    *) sed -n '3,9p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+    -h|--help|help) sed -n '3,10p' "$0" | sed 's/^# \{0,1\}//' ;;
+    *) sed -n '3,10p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
 esac

@@ -1,0 +1,8 @@
+[Unit]
+Description=SaintOS Cathedral light: the theme follows the light outside
+After=graphical-session.target
+ConditionEnvironment=WAYLAND_DISPLAY
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/saintctl theme light tick

@@ -1,0 +1,20 @@
+#!/bin/bash
+# The charge limit from /etc/saintos/battery-limit (saintctl battery limit), written to every battery that supports one.
+# Runs when a battery appears (udev, at boot) and when the limit changes. Laptops with a start threshold too
+# (ThinkPads) start charging again 5% below the limit.
+set -uo pipefail
+L="$(cat /etc/saintos/battery-limit 2>/dev/null || echo 100)"
+[[ "$L" =~ ^[0-9]+$ ]] && [ "$L" -ge 50 ] && [ "$L" -le 100 ] || L=100
+for b in /sys/class/power_supply/BAT*; do
+    e="$b/charge_control_end_threshold"; s="$b/charge_control_start_threshold"
+    [ -w "$e" ] || continue
+    if [ -w "$s" ]; then
+        st=$(( L - 5 )); [ "$L" -lt 100 ] || st=0
+        # The start has to stay below the end at every step, so the order depends on which way it moves.
+        if [ "$L" -ge "$(cat "$e" 2>/dev/null || echo 100)" ]; then echo "$L" > "$e" 2>/dev/null; echo "$st" > "$s" 2>/dev/null
+        else echo "$st" > "$s" 2>/dev/null; echo "$L" > "$e" 2>/dev/null; fi
+    else
+        echo "$L" > "$e" 2>/dev/null
+    fi
+done
+exit 0

@@ -1,0 +1,47 @@
+#!/bin/bash
+# The SaintOS login session: the Niri desktop, or couch mode (Gjallarhorn full screen, made for a controller).
+# Which one starts: a switch asked for from inside the session (saintctl session switch), else saintos.session=
+# on the kernel command line (the boot menu's couch mode entry), else your choice (saintctl session default),
+# else the desktop. A switch ends the running session and starts the other one right here, without logging out.
+#
+# Niri runs through niri-session, minus one line: niri-session runs a bare `systemctl --user import-environment`,
+# which newer systemd answers with a deprecation note that lands on screen between the boot splash and the
+# desktop. Anything else niri-session prints still shows.
+state="${XDG_STATE_HOME:-$HOME/.local/state}/saintos"
+next="${state}/next-session"
+mkdir -p "$state"
+rm -f "$next"   # left over from a session that never finished switching
+
+pick() {
+    local m=""
+    if [ -s "$next" ]; then
+        m="$(tr -dc a-z < "$next")"; rm -f "$next"
+    else
+        m="$(sed -n 's/.*\bsaintos\.session=\([a-z]*\).*/\1/p' /proc/cmdline 2>/dev/null)"
+        [ -z "$m" ] && [ -r "${XDG_CONFIG_HOME:-$HOME/.config}/saintos/session" ] \
+            && m="$(tr -dc a-z < "${XDG_CONFIG_HOME:-$HOME/.config}/saintos/session")"
+    fi
+    if [ "$m" = couch ] && command -v gjallarhorn >/dev/null 2>&1; then echo couch; else echo desktop; fi
+}
+
+quiet() { grep --line-buffered -v 'import-environment without a list of variable names' >&2; }
+
+# A Niri config broken by an edit: start with the newest working version instead (saintctl config).
+/usr/libexec/saintos/cmd/config login 2>/dev/null || true
+
+mode="$(pick)"
+while :; do
+    # The user manager outlives each Niri: drop what the last session told it.
+    systemctl --user unset-environment NIRI_CONFIG SAINTOS_SESSION 2>/dev/null
+    cfg=""
+    if [ "$mode" = couch ]; then
+        cfg="$(/usr/libexec/saintos/couch-config)" || { echo "couch mode's config is broken; starting the desktop" >&2; mode=desktop; }
+    fi
+    if [ "$mode" = couch ]; then
+        NIRI_CONFIG="$cfg" SAINTOS_SESSION=couch niri-session "$@" 2> >(quiet)
+    else
+        SAINTOS_SESSION=desktop niri-session "$@" 2> >(quiet)
+    fi
+    [ -s "$next" ] || break
+    mode="$(pick)"
+done

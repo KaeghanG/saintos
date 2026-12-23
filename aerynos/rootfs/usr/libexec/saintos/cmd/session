@@ -1,0 +1,51 @@
+#!/bin/bash
+# summary: Desktop or couch mode (Gjallarhorn full screen): switch now, or pick what starts at login
+#
+# saintctl session                         which one is running, and which one starts at login
+# saintctl session switch couch            leave the desktop for couch mode, without logging out (Super+Ctrl+G)
+# saintctl session switch desktop          back to the desktop (in couch mode: Gjallarhorn's menu > Switch to desktop)
+# saintctl session default couch|desktop   what starts at login
+#
+# Couch mode is Niri with its own config: no bar, every window full screen, Gjallarhorn's couch mode as the shell,
+# restarted if it closes. Your monitors, VRR, keyboard and touchpad settings come along from the desktop.
+# Add your own couch settings in ~/.config/saintos/couch.kdl (Niri's config language).
+# One boot in couch mode: the live ISO's "couch mode" boot entry, or add saintos.session=couch to the kernel command
+# line (press e on an entry in the boot menu). If you set up a locked login, couch mode opens locked too.
+set -uo pipefail
+. /usr/libexec/saintos/lib.sh
+conf="${XDG_CONFIG_HOME:-$HOME/.config}/saintos/session"
+next="${XDG_STATE_HOME:-$HOME/.local/state}/saintos/next-session"
+
+check_mode() {
+    case "${1:-}" in
+        couch) command -v gjallarhorn >/dev/null 2>&1 || die "couch mode needs Gjallarhorn: sudo moss install gjallarhorn" ;;
+        desktop) ;;
+        *) die "say couch or desktop" ;;
+    esac
+}
+
+case "${1:-status}" in
+    status|"")
+        echo "running:  ${SAINTOS_SESSION:-not started by the SaintOS session launcher (log out and back in once)}"
+        echo "at login: $( [ -r "$conf" ] && tr -dc a-z < "$conf" || echo desktop)"
+        boot="$(sed -n 's/.*\bsaintos\.session=\([a-z]*\).*/\1/p' /proc/cmdline 2>/dev/null)"
+        [ -n "$boot" ] && echo "this boot: ${boot} (saintos.session= on the kernel command line)"
+        exit 0 ;;
+    switch)
+        check_mode "${2:-}"
+        [ "${SAINTOS_SESSION:-}" = "$2" ] && { note "already in ${2} mode"; exit 0; }
+        if [ -z "${SAINTOS_SESSION:-}" ]; then
+            die "this session wasn't started by SaintOS's session launcher; log out and back in once, then try again"
+        fi
+        mkdir -p "$(dirname "$next")"
+        echo "$2" > "$next"
+        niri msg action quit --skip-confirmation ;;
+    default)
+        check_mode "${2:-}"
+        mkdir -p "$(dirname "$conf")"
+        echo "$2" > "$conf"
+        echo "At login: ${2} mode." ;;
+    -h|--help|help)
+        sed -n '3,/^set /p' "$0" | sed '$d; s/^# \{0,1\}//' ;;
+    *) die "unknown: $1 (try saintctl session --help)" ;;
+esac

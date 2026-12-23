@@ -72,7 +72,7 @@ if [ -n "$NAME" ]; then
     echo "Name: $NAME (id $id, ISO label $label)"
 fi
 if [ -n "$THEME" ]; then
-    [[ "$THEME" =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "theme IDs are lowercase, like dark-angelic"
+    [[ "$THEME" =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "theme IDs are lowercase, like stained-glass"
     [ -f "$W/rootfs/usr/share/saintos/themes/$THEME/theme.conf" ] || die "no theme '$THEME' in the source (themes: $(ls "$W/rootfs/usr/share/saintos/themes" | tr '\n' ' '))"
     sed -i "s|cmd/theme set [a-z0-9-]* --home /etc/skel|cmd/theme set $THEME --home /etc/skel|" "$W/post-install.sh"
     echo "Default theme: $THEME"

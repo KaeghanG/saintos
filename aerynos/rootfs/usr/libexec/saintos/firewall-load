@@ -1,0 +1,31 @@
+#!/bin/bash
+# Loads the SaintOS firewall (saintos-firewall.service): the base rules, then each preset switched on in
+# /etc/saintos/firewall.d (empty files named after presets in /usr/share/saintos/firewall/presets), then
+# /etc/saintos/firewall-custom.nft if you wrote one. Everything is checked first and loaded in one go: a preset that
+# doesn't load is skipped, never the firewall itself.
+#   firewall-load          load (or reload)
+#   firewall-load --stop   take the SaintOS rules away
+set -euo pipefail
+PATH=/usr/sbin:/usr/bin
+DIR=/usr/share/saintos/firewall
+ON=/etc/saintos/firewall.d
+CUSTOM=/etc/saintos/firewall-custom.nft
+
+if [ "${1:-}" = --stop ]; then nft delete table inet saintos 2>/dev/null || true; exit 0; fi
+
+tmp="$(mktemp)"; trap 'rm -f "$tmp" "$tmp.try"' EXIT
+cat "$DIR/base.nft" > "$tmp"
+nft -c -f "$tmp" || { echo "saintos-firewall: the base rules don't load" >&2; exit 1; }
+add() {   # add FILE LABEL: keep it only if everything still loads with it
+    { cat "$tmp"; cat "$1"; } > "$tmp.try"
+    if nft -c -f "$tmp.try" 2>/dev/null; then mv -f "$tmp.try" "$tmp"; echo "saintos-firewall: $2 allowed"
+    else echo "saintos-firewall: skipping $2, it doesn't load" >&2; fi
+}
+for f in "$ON"/*.nft; do
+    [ -e "$f" ] || continue
+    n="$(basename "$f" .nft)"
+    if [[ "$n" =~ ^[a-z0-9-]+$ ]] && [ -f "$DIR/presets/$n.nft" ]; then add "$DIR/presets/$n.nft" "$n"
+    else echo "saintos-firewall: $f is not a SaintOS preset, ignored" >&2; fi
+done
+[ -f "$CUSTOM" ] && add "$CUSTOM" "your own rules ($CUSTOM)"
+nft -f "$tmp"

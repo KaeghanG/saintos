@@ -4,18 +4,33 @@
 #   Any other game:        saint-game ./game
 #
 # What it adds:
-#   - GameMode, which switches SaintOS to Gaming mode and game focus mode while the game runs
+#   - GameMode, which switches SaintOS to Gaming mode (or keeps Omega mode) and game focus while the game runs
 #   - the MangoHud overlay
 #   - on laptops with two GPUs: runs the game on the fast (discrete) GPU
 #   - on NVIDIA: Reflex (lower input lag) and DLSS through Proton
+#   - the game's own profile, if it has one (saintctl game): its scheduler, mode, FPS cap and switches
 #
-# Switches, as launch options before saint-game (e.g. SAINT_NO_HUD=1 saint-game %command%) or for every game
-# in ~/.config/saintos/game.conf (KEY=1 lines, same names without SAINT_):
+# Switches, as launch options before saint-game (e.g. SAINT_NO_HUD=1 saint-game %command%), in the game's
+# profile (~/.config/saintos/games/<id>.conf), or for every game in ~/.config/saintos/game.conf (KEY=1 lines,
+# same names without SAINT_). A launch option beats the game's profile, which beats game.conf.
 #   SAINT_NO_HUD=1         no MangoHud overlay
 #   SAINT_NO_DGPU=1        stay on the default GPU
 #   SAINT_DLSS_LATEST=1    newest DLSS model (NVIDIA updates the game's DLSS files: avoid in anti-cheat games)
-#   SAINT_LOWLATENCY=1     Proton-CachyOS low-latency DXVK/VKD3D (costs some FPS; for competitive games)
+#   SAINT_LOWLATENCY=1     Proton-CachyOS low-latency DXVK/VKD3D (costs some FPS; on by default in Omega mode).
+#                          The DX12 part steps aside when frame generation is on (it can't do frame generation)
+#   SAINT_SMOOTH_MOTION=1  NVIDIA Smooth Motion: the driver generates frames in Vulkan, DXVK and VKD3D games (RTX 40/50).
+#                          Never together with a game's own DLSS Frame Generation
+#   SAINT_DLSS_FG=1        this game uses DLSS Frame Generation (keeps low-latency mode from fighting it)
 #   SAINT_FRAMEGEN=<name>  lsfg-vk frame generation with that profile (install lsfg-vk yourself: lsfg-vk.dev)
+#   SAINT_FPS_CAP=<n>      frame cap: in DXVK/VKD3D for Proton games (least lag), MangoHud for native games (also
+#                          with the overlay off). With VRR, a few below the refresh rate is best (162 at 165 Hz)
+#   SAINT_WAYLAND=1        native Wayland in Proton (on NVIDIA this relies on SaintOS's explicit-sync Niri)
+#   SAINT_NO_NTSYNC=1      turn NTSYNC off for this game (if it misbehaves with it)
+# Only in a game's profile:
+#   MODE=omega             Omega mode while this game runs (otherwise Gaming, or Omega if it's already on)
+#   SCHED=<name>           CPU scheduler for this game: flash, lavd, bpfland, cosmos, p2dq, rusty or eevdf
+#   SCHED_PRESET=<preset>  performance (default), auto or powersave
+#   ENV="A=1 B=2"          more environment variables for this game
 set -u
 
 if [ "$#" -eq 0 ]; then
@@ -23,18 +38,71 @@ if [ "$#" -eq 0 ]; then
     exit 2
 fi
 
-# Defaults for every game from ~/.config/saintos/game.conf; a SAINT_ variable already set wins.
-conf="${XDG_CONFIG_HOME:-$HOME/.config}/saintos/game.conf"
-if [ -f "$conf" ]; then
-    while IFS='=' read -r key value; do
-        case "$key" in
-            NO_HUD|NO_DGPU|DLSS_LATEST|LOWLATENCY|FRAMEGEN)
-                var="SAINT_${key}"
-                [ -z "${!var:-}" ] && export "$var=$value"
+cfg="${XDG_CONFIG_HOME:-$HOME/.config}/saintos"
+run="${XDG_RUNTIME_DIR:-/tmp}/saintos"
+SWITCHES="NO_HUD NO_DGPU DLSS_LATEST LOWLATENCY FRAMEGEN FPS_CAP WAYLAND NO_NTSYNC SMOOTH_MOTION DLSS_FG"
+
+# The game's ID: SAINT_GAME_ID, else Steam's app ID, else the program's name.
+game_id="${SAINT_GAME_ID:-${SteamAppId:-${SteamGameId:-}}}"
+[ "$game_id" = 0 ] && game_id=""
+if [ -z "$game_id" ]; then
+    game_id="$(basename -- "$1")"
+fi
+game_id="$(printf '%s' "$game_id" | tr -c 'A-Za-z0-9._-' '_')"
+
+# read_conf FILE: print KEY<TAB>VALUE for each KEY=VALUE line (quotes removed).
+read_conf() {
+    [ -f "$1" ] || return 0
+    sed -n 's/^\([A-Z_][A-Z0-9_]*\)=\(.*\)$/\1\t\2/p' "$1" | sed 's/\t"\(.*\)"$/\t\1/'
+}
+
+# Precedence: SAINT_ variables already set (launch options) > the game's profile > game.conf.
+declare -A from_env=()
+for k in $SWITCHES; do
+    v="SAINT_$k"
+    [ -n "${!v:-}" ] && from_env[$k]=1
+done
+apply_conf() {
+    local key value
+    while IFS=$'\t' read -r key value; do
+        case " $SWITCHES " in
+            *" $key "*)
+                [ -n "${from_env[$key]:-}" ] && continue
+                export "SAINT_${key}=${value}"
                 ;;
         esac
-    done < <(grep -E '^[A-Z_]+=' "$conf")
+    done < <(read_conf "$1")
+}
+apply_conf "$cfg/game.conf"
+profile="$cfg/games/$game_id.conf"
+apply_conf "$profile"
+p_mode="" p_sched="" p_preset="" p_env=""
+while IFS=$'\t' read -r key value; do
+    case "$key" in
+        MODE) p_mode="$value" ;;
+        SCHED) p_sched="$value" ;;
+        SCHED_PRESET) p_preset="$value" ;;
+        ENV) p_env="$value" ;;
+    esac
+done < <(read_conf "$profile")
+
+# Omega mode: low-latency Proton unless something above said otherwise.
+mode_now=""
+[ -r "${XDG_RUNTIME_DIR:-/tmp}/saintctl-mode" ] && read -r mode_now _ < "${XDG_RUNTIME_DIR:-/tmp}/saintctl-mode"
+if [ "$mode_now" = omega ] || [ "$p_mode" = omega ]; then
+    [ -z "${SAINT_LOWLATENCY:-}" ] && export SAINT_LOWLATENCY=1
 fi
+
+on() { [ -n "${1:-}" ] && [ "$1" != 0 ]; }
+
+# Tell the GameMode hook (saintctl game-hook) which game is starting and what it wants.
+mkdir -p "$run" 2>/dev/null
+{
+    printf 'ID=%s\nPID=%s\n' "$game_id" "$$"
+    [ -n "$p_mode" ] && printf 'MODE=%s\n' "$p_mode"
+    [ -n "$p_sched" ] && printf 'SCHED=%s\n' "$p_sched"
+    [ -n "$p_preset" ] && printf 'SCHED_PRESET=%s\n' "$p_preset"
+} > "$run/game-profile" 2>/dev/null
 
 # GPUs by PCI vendor: 0x10de NVIDIA, 0x1002 AMD, 0x8086 Intel.
 gpu_vendors() {
@@ -50,7 +118,7 @@ has_nvidia=0
 printf '%s\n' "$vendors" | grep -qx 0x10de && has_nvidia=1
 
 # Run on the discrete GPU when there are two.
-if [ -z "${SAINT_NO_DGPU:-}" ] && [ "$gpu_count" -ge 2 ]; then
+if ! on "${SAINT_NO_DGPU:-}" && [ "$gpu_count" -ge 2 ]; then
     if [ "$has_nvidia" = 1 ]; then
         export __NV_PRIME_RENDER_OFFLOAD=1 __VK_LAYER_NV_optimus=NVIDIA_only __GLX_VENDOR_LIBRARY_NAME=nvidia
     else
@@ -61,23 +129,90 @@ fi
 # NVIDIA: Reflex and DLSS through dxvk-nvapi in Proton.
 if [ "$has_nvidia" = 1 ]; then
     export PROTON_ENABLE_NVAPI=1 DXVK_ENABLE_NVAPI=1 DXVK_NVAPI_VKREFLEX=1
-    if [ -n "${SAINT_DLSS_LATEST:-}" ] && [ "${SAINT_DLSS_LATEST}" != 0 ]; then
+    if on "${SAINT_DLSS_LATEST:-}"; then
         export PROTON_ENABLE_NGX_UPDATER=1 \
             DXVK_NVAPI_DRS_NGX_DLSS_SR_OVERRIDE=on \
-            DXVK_NVAPI_DRS_NGX_DLSS_SR_OVERRIDE_RENDER_PRESET_SELECTION=render_preset_latest
+            DXVK_NVAPI_DRS_NGX_DLSS_SR_OVERRIDE_RENDER_PRESET_SELECTION=render_preset_latest \
+            DXVK_NVAPI_DRS_NGX_DLSS_FG_OVERRIDE=on \
+            DXVK_NVAPI_DRS_NGX_DLSS_FG_OVERRIDE_RENDER_PRESET_SELECTION=render_preset_latest
+    fi
+    on "${SAINT_SMOOTH_MOTION:-}" && export NVPRESENT_ENABLE_SMOOTH_MOTION=1
+fi
+
+# Low-latency DXVK (DX9-11) measured a little less lag. The DX12 fork (vkd3d-low-latency) doesn't use NVIDIA's
+# latency extension, so it can't do DLSS Frame Generation or Smooth Motion: leave it out when either is on.
+if on "${SAINT_LOWLATENCY:-}"; then
+    export PROTON_DXVK_LOWLATENCY=1
+    if on "${SAINT_DLSS_FG:-}" || on "${SAINT_SMOOTH_MOTION:-}" || on "${NVPRESENT_ENABLE_SMOOTH_MOTION:-}"; then
+        unset PROTON_VKD3D_LOWLATENCY
+    else
+        export PROTON_VKD3D_LOWLATENCY=1
+    fi
+fi
+on "${SAINT_FRAMEGEN:-}" && export LSFGVK_PROFILE="${SAINT_FRAMEGEN}"
+on "${SAINT_WAYLAND:-}" && export PROTON_ENABLE_WAYLAND=1
+on "${SAINT_NO_NTSYNC:-}" && export PROTON_NO_NTSYNC=1
+
+# Proton game? (Steam puts the Proton script in the command line.)
+is_proton=0
+for a in "$@"; do
+    case "$a" in */proton|*/proton.py) is_proton=1; break ;; esac
+done
+
+# Laptop on battery: cap at 60 unless the game sets its own cap (saintctl battery sixty off to stop this).
+# Uncapped games burn the battery for frames the 60 Hz battery screen doesn't even show.
+if [ -z "${SAINT_FPS_CAP:-}" ] && [ ! -e "$cfg/battery-60-off" ] && ls -d /sys/class/power_supply/BAT* >/dev/null 2>&1; then
+    mains=0
+    for p in /sys/class/power_supply/*; do
+        [ "$(cat "$p/type" 2>/dev/null)" != Battery ] && [ "$(cat "$p/online" 2>/dev/null)" = 1 ] && mains=1
+    done
+    [ "$mains" = 1 ] || SAINT_FPS_CAP=60
+fi
+
+mh_extra=""; mh_need=0
+if [[ "${SAINT_FPS_CAP:-}" =~ ^[1-9][0-9]*$ ]]; then
+    if [ "$is_proton" = 1 ]; then
+        export DXVK_CONFIG="${DXVK_CONFIG:+$DXVK_CONFIG;}dxvk.maxFrameRate=${SAINT_FPS_CAP}" VKD3D_FRAME_RATE="${SAINT_FPS_CAP}"
+    else
+        # Native Vulkan/OpenGL: MangoHud caps them; "late" pacing gives the least input lag.
+        mh_extra="fps_limit=${SAINT_FPS_CAP},fps_limit_method=late"
+        mh_need=1
     fi
 fi
 
-if [ -n "${SAINT_LOWLATENCY:-}" ] && [ "${SAINT_LOWLATENCY}" != 0 ]; then
-    export PROTON_DXVK_LOWLATENCY=1 PROTON_VKD3D_LOWLATENCY=1
+# The crackle fix (saintctl audio crackle-fix) is a rule for Wine's PulseAudio path. Proton-CachyOS talks to PipeWire
+# directly now, so give the game the same bigger buffer that way too (about 21 ms).
+if [ -f "${XDG_CONFIG_HOME:-$HOME/.config}/pipewire/pipewire-pulse.conf.d/90-saintos-wine-crackle.conf" ]; then
+    [ -z "${PIPEWIRE_LATENCY:-}" ] && export PIPEWIRE_LATENCY=1024/48000
 fi
 
-if [ -n "${SAINT_FRAMEGEN:-}" ] && [ "${SAINT_FRAMEGEN}" != 0 ]; then
-    export LSFGVK_PROFILE="${SAINT_FRAMEGEN}"
+# saintctl tune and saintctl guard: log every frame so they can compare settings. tune starts Steam games, which
+# can't pass variables along, so it leaves a note in $run/tune; guard sets SAINT_FRAMELOG.
+tune_dir="${SAINT_FRAMELOG:-}"
+[ -z "$tune_dir" ] && [ -r "$run/tune" ] && tune_dir="$(sed -n 's/^LOG_DIR=//p' "$run/tune")"
+if [ -n "$tune_dir" ]; then
+    mkdir -p "$tune_dir"
+    mh_extra="${mh_extra:+$mh_extra,}output_folder=${tune_dir},log_interval=0,autostart_log=1,log_duration=0"
+    unset SAINT_NO_HUD   # the log needs MangoHud
 fi
 
-if { [ -z "${SAINT_NO_HUD:-}" ] || [ "${SAINT_NO_HUD}" = 0 ]; } && command -v mangohud >/dev/null 2>&1; then
-    set -- mangohud "$@"
+# Extra variables from the game's profile.
+if [ -n "$p_env" ]; then
+    for kv in $p_env; do
+        [[ "$kv" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] && export "$kv"
+    done
+fi
+
+if command -v mangohud >/dev/null 2>&1; then
+    if ! on "${SAINT_NO_HUD:-}"; then
+        # read_cfg keeps the normal MangoHud.conf when MANGOHUD_CONFIG adds options.
+        [ -n "$mh_extra" ] && export MANGOHUD_CONFIG="read_cfg,${mh_extra}${MANGOHUD_CONFIG:+,$MANGOHUD_CONFIG}"
+        set -- mangohud "$@"
+    elif [ "$mh_need" = 1 ]; then
+        # Overlay off but a native game wants a frame cap: MangoHud invisible, only capping.
+        export MANGOHUD_CONFIG="no_display,${mh_extra}"
+        set -- mangohud "$@"
+    fi
 fi
 if command -v gamemoderun >/dev/null 2>&1; then
     set -- gamemoderun "$@"

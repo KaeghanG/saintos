@@ -1,0 +1,53 @@
+#!/bin/bash
+# summary: Omega mode: everything for the game, and its boot-time extras
+#
+# saintctl omega                        what Omega mode does, and whether it's on
+# saintctl omega on | off               switch Omega mode on (off goes back to Balanced)
+# saintctl omega vm-mitigations on|off  at next boot, skip the CPU security mitigations that only guard virtual
+#                                       machines (the ones protecting your own programs stay on)
+#
+# Omega mode = Gaming mode (performance power profile, scx_flash in performance mode) plus:
+#   - background services get a quarter of the CPU and disk time while Omega is on (not only during games)
+#   - notifications wait until you leave Omega (do not disturb)
+#   - games started with saint-game get Proton-CachyOS's low-latency DXVK/VKD3D
+#   - a game's own profile still picks its scheduler, FPS cap and switches (saintctl game, saintctl tune)
+set -euo pipefail
+. /usr/libexec/saintos/lib.sh
+
+VM_CMDLINE=/etc/kernel/cmdline.d/90-saintos-vm-mitigations.cmdline
+helper() {
+    if [ "$(id -u)" -eq 0 ]; then /usr/libexec/saintos/saintctl-helper "$@"; else pkexec /usr/libexec/saintos/saintctl-helper "$@"; fi
+}
+
+case "${1:-status}" in
+    status)
+        sed -n '9,13p' "$0" | sed 's/^# \{0,1\}//'
+        echo
+        printf 'Mode now: %s\n' "$(saintctl status | sed -n 's/^Mode: //p')"
+        if [ -f "$VM_CMDLINE" ]; then
+            if grep -q no_guest_host /proc/cmdline; then
+                echo "VM-only mitigations: skipped (since this boot)"
+            else
+                echo "VM-only mitigations: skipped from the next boot"
+            fi
+        else
+            echo "VM-only mitigations: on (saintctl omega vm-mitigations on skips them at next boot)"
+        fi
+        ;;
+    on) exec saintctl mode omega ;;
+    off) exec saintctl mode balanced ;;
+    vm-mitigations)
+        [ -e /etc/saintos/live-session ] && die "boot options can be changed after installing SaintOS"
+        case "${2:-}" in
+            on)
+                helper vm-mitigations-relax on
+                echo "From the next boot, the mitigations that only guard virtual machines are skipped."
+                echo "Running VMs you don't trust (or hosting other people's)? Turn this back off: saintctl omega vm-mitigations off"
+                ;;
+            off) helper vm-mitigations-relax off; echo "From the next boot, all CPU security mitigations are back on." ;;
+            *) die "usage: saintctl omega vm-mitigations on|off" ;;
+        esac
+        ;;
+    -h|--help|help) sed -n '3,13p' "$0" | sed 's/^# \{0,1\}//' ;;
+    *) sed -n '3,13p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+esac

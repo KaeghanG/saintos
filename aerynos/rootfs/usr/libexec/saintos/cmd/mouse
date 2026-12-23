@@ -1,0 +1,48 @@
+#!/bin/bash
+# summary: Mouse: raw aim (no pointer acceleration) for games, or the usual feel
+#
+# saintctl mouse                 whether pointer acceleration is on
+# saintctl mouse raw on          raw aim: the pointer moves exactly as far as the mouse does, however fast you
+#                                flick it (what shooters expect; set your sensitivity in the game)
+# saintctl mouse raw off         acceleration back: quick moves go further (comfier on the desktop)
+#
+# Changes the mouse section of ~/.config/niri/config.kdl only (touchpads keep their settings); Niri applies it at
+# once. Games that read the mouse directly through Wayland's relative-pointer protocol get raw input either way.
+set -uo pipefail
+. /usr/libexec/saintos/lib.sh
+
+CFG="${XDG_CONFIG_HOME:-$HOME/.config}/niri/config.kdl"
+block() { sed -n '/^    mouse {/,/^    }/p' "$CFG" 2>/dev/null; }
+is_raw() { block | grep -q '^ *accel-profile "flat"'; }
+
+set_raw() {
+    [ -f "$CFG" ] || die "no Niri config at $CFG"
+    block | grep -q . || die "no mouse { } section in $CFG"
+    local tmp
+    tmp="$(mktemp "$CFG.XXXXXX")" || die "can't write next to $CFG"
+    if [ "$1" = on ]; then
+        if block | grep -q '^ *// *accel-profile'; then
+            sed '/^    mouse {/,/^    }/ s|^\( *\)// *accel-profile.*|\1accel-profile "flat"|' "$CFG" > "$tmp"
+        else
+            sed '/^    mouse {/a\        accel-profile "flat"' "$CFG" > "$tmp"
+        fi
+    else
+        sed '/^    mouse {/,/^    }/ s|^\( *\)accel-profile.*|\1// accel-profile "flat"|' "$CFG" > "$tmp"
+    fi
+    if command -v niri >/dev/null 2>&1 && ! niri validate -c "$tmp" >/dev/null 2>&1; then
+        rm -f "$tmp"; die "the edited config didn't pass niri validate; left it as it was"
+    fi
+    cat "$tmp" > "$CFG"; rm -f "$tmp"   # rewrite in place, so a linked config stays linked
+}
+
+case "${1:-status}" in
+    status) if is_raw; then echo "Mouse: raw aim (no acceleration)"; else echo "Mouse: acceleration on (saintctl mouse raw on for raw aim)"; fi ;;
+    raw)
+        case "${2:-}" in
+            on) set_raw on; is_raw && echo "Raw aim on." ;;
+            off) set_raw off; is_raw || echo "Acceleration back on." ;;
+            *) die "saintctl mouse raw on|off" ;;
+        esac ;;
+    -h|--help|help) sed -n '3,/^set -uo/p' "$0" | sed '$d; s/^# \{0,1\}//' ;;
+    *) die "saintctl mouse [status|raw on|off]" ;;
+esac

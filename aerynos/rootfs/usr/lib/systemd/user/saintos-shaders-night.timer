@@ -1,0 +1,9 @@
+[Unit]
+Description=SaintOS shader warm-up overnight (saintctl shaders night on)
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target

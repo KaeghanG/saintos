@@ -1,0 +1,133 @@
+#!/bin/bash
+# summary: Free disk space: old system states, the package cache, unused Flatpak runtimes, shaders of removed games, old logs
+#
+# saintctl clean        show what can go and how much it frees, then ask
+# saintctl clean -y     the same without asking
+#
+# Never touches your files, game saves (Proton prefixes stay) or the shader caches of games you still have (deleting
+# those would bring the stutter back). Keeps the newest 5 system states, so saintctl rollback still has somewhere to
+# go. The parts that need root ask for your password once.
+set -uo pipefail
+. /usr/libexec/saintos/lib.sh
+
+YES=0
+case "${1:-}" in
+    -y|--yes) YES=1 ;;
+    -h|--help|help) sed -n '3,/^set -uo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
+    "") ;;
+    *) die "saintctl clean [-y]" ;;
+esac
+KEEP_STATES=5
+
+human() { awk -v k="$1" 'BEGIN { if (k >= 1048576) printf "%.1f GB", k / 1048576; else if (k >= 1024) printf "%.0f MB", k / 1024; else printf "%d KB", k }'; }
+size_of() { du -sk "$@" 2>/dev/null | awk '{ s += $1 } END { print s + 0 }'; }
+
+# Steam: every library, the games installed in them, and shader caches left behind by games that are gone.
+steam_roots() {
+    local r
+    for r in "$HOME/.local/share/Steam" "$HOME/.steam/steam" "$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam"; do
+        [ -d "$r/steamapps" ] && readlink -f "$r"
+    done | sort -u
+}
+steam_libraries() {
+    local r
+    while read -r r; do
+        printf '%s\n' "$r"
+        sed -n 's/^[[:space:]]*"path"[[:space:]]*"\(.*\)"[[:space:]]*$/\1/p' "$r/steamapps/libraryfolders.vdf" 2>/dev/null
+    done < <(steam_roots) | sort -u
+}
+ORPHANS=()
+find_orphans() {
+    local lib d id installed=" "
+    while read -r lib; do
+        for d in "$lib"/steamapps/appmanifest_*.acf; do
+            [ -e "$d" ] || continue
+            id="${d##*appmanifest_}"; installed+="${id%.acf} "
+        done
+    done < <(steam_libraries)
+    [ "$installed" != " " ] || return 0   # no games found at all: don't guess
+    while read -r lib; do
+        for d in "$lib"/steamapps/shadercache/*/; do
+            [ -d "$d" ] || continue
+            id="$(basename "$d")"
+            [[ "$id" =~ ^[0-9]+$ ]] || continue
+            [ "${#id}" -lt 10 ] || continue   # non-Steam games added to Steam (IDs from 2^31 up): no appmanifest, keep
+            case "$installed" in *" $id "*) ;; *) ORPHANS+=("${d%/}") ;; esac
+        done
+    done < <(steam_libraries)
+}
+
+echo "Looking for space to free..."
+items=(); total=0; root_cmds=""
+
+states=0
+if command -v moss >/dev/null 2>&1; then
+    states="$(moss state list 2>/dev/null | grep -c '^State #' || true)"
+    if [ "${states:-0}" -gt "$KEEP_STATES" ]; then
+        items+=("$(( states - KEEP_STATES )) old system states (keeping the newest $KEEP_STATES for saintctl rollback)")
+        root_cmds+="moss state remove --keep $KEEP_STATES -y; "
+    fi
+    items+=("Downloaded packages no system state uses (moss cache prune)")
+    root_cmds+="moss cache prune -y; "
+fi
+
+find_orphans
+if [ "${#ORPHANS[@]}" -gt 0 ]; then
+    k="$(size_of "${ORPHANS[@]}")"; total=$(( total + k ))
+    items+=("Shader caches of ${#ORPHANS[@]} Steam games you've uninstalled: $(human "$k")")
+fi
+
+if command -v journalctl >/dev/null 2>&1; then
+    j="$(journalctl --disk-usage 2>/dev/null | grep -oE '[0-9.]+[KMGT]' | head -n 1)"
+    case "$j" in
+        *G|*T) items+=("System logs: $j, trimmed to 200 MB"); root_cmds+="journalctl --vacuum-size=200M; " ;;
+        *M) [ "${j%%.*}" -gt 250 ] 2>/dev/null && { items+=("System logs: $j, trimmed to 200 MB"); root_cmds+="journalctl --vacuum-size=200M; "; } ;;
+    esac
+fi
+if [ -d /var/lib/systemd/coredump ] && [ -n "$(find /var/lib/systemd/coredump -type f -mtime +7 2>/dev/null | head -n 1)" ]; then
+    items+=("Crash dumps older than a week"); root_cmds+="find /var/lib/systemd/coredump -type f -mtime +7 -delete; "
+fi
+
+thumbs=()
+while IFS= read -r -d '' f; do thumbs+=("$f"); done < <(find "$HOME/.cache/thumbnails" -type f -atime +90 -print0 2>/dev/null)
+if [ "${#thumbs[@]}" -gt 0 ]; then
+    k="$(size_of "${thumbs[@]}")"; total=$(( total + k ))
+    items+=("${#thumbs[@]} picture previews not looked at in 3 months: $(human "$k")")
+fi
+
+flat=0
+if command -v flatpak >/dev/null 2>&1; then
+    items+=("Flatpak runtimes no app uses any more (Flatpak lists them as it goes)"); flat=1
+fi
+
+echo
+echo "This would free:"
+for i in "${items[@]}"; do echo "  - $i"; done
+[ "$total" -gt 0 ] && echo "  (at least $(human "$total") from the parts that can be measured beforehand)"
+trash="$(size_of "$HOME/.local/share/Trash")"
+[ "$trash" -gt 102400 ] && echo "Not touched: the trash holds $(human "$trash"); empty it in Files if you're sure."
+echo
+
+if [ "$YES" = 0 ]; then
+    [ -t 0 ] || die "run it in a terminal, or with -y"
+    read -r -p "Go ahead? [y/N] " a
+    [[ "$a" =~ ^[Yy] ]] || { echo "Nothing changed."; exit 0; }
+fi
+
+before="$(df -Pk "$HOME" | awk 'NR == 2 { print $4 }')"; before_root="$(df -Pk / | awk 'NR == 2 { print $4 }')"
+for d in "${ORPHANS[@]}"; do rm -rf --one-file-system -- "$d"; done
+for f in "${thumbs[@]}"; do rm -f -- "$f"; done
+if [ "$flat" = 1 ]; then
+    flatpak uninstall --user --unused -y --noninteractive 2>/dev/null | tail -n 1
+    flatpak uninstall --system --unused -y --noninteractive 2>/dev/null | tail -n 1
+fi
+if [ -n "$root_cmds" ]; then
+    echo "The system parts need your password:"
+    sudo sh -c "$root_cmds" 2>&1 | grep -vE '^\s*$' | tail -n 5
+fi
+after="$(df -Pk "$HOME" | awk 'NR == 2 { print $4 }')"; after_root="$(df -Pk / | awk 'NR == 2 { print $4 }')"
+freed=$(( after - before ))
+[ "$(df -P / | awk 'NR == 2 { print $1 }')" = "$(df -P "$HOME" | awk 'NR == 2 { print $1 }')" ] || freed=$(( freed + after_root - before_root ))
+[ "$freed" -gt 0 ] || freed=0
+echo
+echo "Freed $(human "$freed")."

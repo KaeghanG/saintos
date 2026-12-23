@@ -1,0 +1,105 @@
+#!/bin/bash
+# summary: Disk scheduler: which one each disk uses, switch it, or measure them on your drive and keep the best
+#
+# saintctl io                      each disk and its scheduler
+# saintctl io scheduler NAME       the NVMe scheduler from now on: kyber (the default), none, mq-deadline or bfq
+# saintctl io tune [DIR] [-y]      measure the schedulers on the disk holding DIR (default: your home) and offer
+#                                  the best one; about three minutes, and it needs ~4.5 GB free there for a moment
+#
+# What tune measures, per scheduler: small reads timed one by one (a game streaming assets), alone and while another
+# program writes flat out (a Steam download, an update, a build), and read throughput with 8 readers at once (a
+# loading screen). Each scheduler runs twice, there and back (A B C D D C B A), and the two runs are averaged, so a
+# drive that slows as it warms up doesn't favour whichever went first. The winner has the shortest slow reads (99th
+# percentile) under writes, without losing more than 15% of the best throughput. Close the game and big downloads first: other disk traffic skews the numbers.
+set -uo pipefail
+. /usr/libexec/saintos/lib.sh
+
+run_root() { if [ "$(id -u)" = 0 ]; then /usr/libexec/saintos/saintctl-helper "$@"; else pkexec /usr/libexec/saintos/saintctl-helper "$@"; fi; }
+current() { sed -n 's/.*\[\(.*\)\].*/\1/p' "/sys/block/$1/queue/scheduler" 2>/dev/null; }
+
+disk_of() {   # disk_of DIR: the whole disk under DIR's filesystem (through partitions, LUKS and LVM)
+    local src
+    src="$(findmnt -n -o SOURCE --target "$1" | sed 's/\[.*//' | head -n 1)"
+    [ -b "$src" ] || return 1
+    lsblk -rnso NAME,TYPE "$src" 2>/dev/null | awk '$2 == "disk" { print $1; exit }'
+}
+
+case "${1:-status}" in
+    status)
+        for q in /sys/block/*/queue/scheduler; do
+            d="$(basename "$(dirname "$(dirname "$q")")")"
+            case "$d" in loop*|ram*|zram*|sr*|dm-*|md*) continue ;; esac
+            model="$(cat "/sys/block/$d/device/model" 2>/dev/null | sed 's/ *$//')"
+            printf '%-10s %-12s %s\n' "$d" "$(current "$d")" "$model"
+        done
+        [ -f /etc/saintos/iosched.conf ] && echo "NVMe choice kept in /etc/saintos/iosched.conf: $(sed -n 's/^SAINTOS_NVME_SCHED=//p' /etc/saintos/iosched.conf)"
+        last="${XDG_STATE_HOME:-$HOME/.local/state}/saintos/io-tune.txt"
+        [ -f "$last" ] && echo "Last measured: $(head -n 1 "$last")"
+        ;;
+    scheduler)
+        case "${2:-}" in none|kyber|mq-deadline|bfq) ;; *) die "saintctl io scheduler kyber|none|mq-deadline|bfq" ;; esac
+        run_root io-sched-save "$2" || exit 1
+        echo "NVMe disks use $2 from now on."
+        ;;
+    tune)
+        shift; dir="$HOME"; yes=0
+        for a in "$@"; do case "$a" in -y|--yes) yes=1 ;; *) dir="$a" ;; esac; done
+        [ -d "$dir" ] || die "no such folder: $dir"
+        disk="$(disk_of "$dir")" || true
+        [ -n "$disk" ] && [ -e "/sys/block/$disk/queue/scheduler" ] || die "couldn't find the disk under $dir"
+        free_mb="$(df -Pm "$dir" | awk 'NR == 2 { print $4 }')"
+        [ "${free_mb:-0}" -gt 5000 ] || die "needs about 5 GB free on $dir"
+        work="$dir/.saintos-io-tune"; [ "$dir" = "$HOME" ] && work="$HOME/.cache/saintos/io-tune"
+        mkdir -p "$work"; trap 'rm -rf "${work:?}"' EXIT
+        before="$(current "$disk")"
+        scheds="$(sed 's/[][]//g' "/sys/block/$disk/queue/scheduler")"
+        echo "Measuring $disk ($(cat "/sys/block/$disk/device/model" 2>/dev/null | sed 's/ *$//')), now on $before."
+        echo "Making a 2 GB test file..."
+        list=""
+        for s in none kyber mq-deadline bfq; do
+            case " $scheds " in *" $s "*) ;; *) continue ;; esac
+            [ "$(cat "/sys/block/$disk/queue/rotational")" = 0 ] || [ "$s" != none ] || continue
+            list+="$s "
+        done
+        order="$list$(printf '%s\n' $list | tac | tr '\n' ' ')"
+        results=(); pass=1; n=0
+        for s in $order; do
+            n=$(( n + 1 )); [ "$n" -gt "$(wc -w <<< "$list")" ] && pass=2
+            run_root io-sched "$disk" "$s" || { note "couldn't switch to $s"; continue; }
+            printf '  %-12s pass %s  ' "$s" "$pass"
+            r="$(python3 /usr/libexec/saintos/io-bench.py "$work" ${SAINTOS_IO_BENCH_ARGS:-})" || { echo "failed"; continue; }
+            results+=("$s $r")
+            python3 -c 'import json,sys; r=json.loads(sys.argv[1]); print("slow reads under writes %6.2f ms (typical %5.2f), alone %5.2f ms, %6.0f MB/s" % (r["busy_p99_ms"], r["busy_p50_ms"], r["idle_p99_ms"], r["read_mbs"]))' "$r"
+        done
+        run_root io-sched "$disk" "$before" >/dev/null 2>&1 || true
+        [ "${#results[@]}" -gt 0 ] || die "nothing measured"
+        best="$(printf '%s\n' "${results[@]}" | python3 -c '
+import json, sys
+runs = {}
+for l in sys.stdin:
+    if l.strip():
+        name, js = l.split(" ", 1)
+        runs.setdefault(name, []).append(json.loads(js))
+avg = {n: {k: sum(r[k] for r in rs) / len(rs) for k in ("busy_p99_ms", "busy_p50_ms", "read_mbs")} for n, rs in runs.items()}
+print("Averaged:", file=sys.stderr)
+for n, a in avg.items():
+    print("  %-12s slow reads under writes %6.2f ms, %6.0f MB/s" % (n, a["busy_p99_ms"], a["read_mbs"]), file=sys.stderr)
+top = max(a["read_mbs"] for a in avg.values())
+ok = {n: a for n, a in avg.items() if a["read_mbs"] >= 0.85 * top} or avg
+print(min(ok, key=lambda n: ok[n]["busy_p99_ms"]))')"
+        state="${XDG_STATE_HOME:-$HOME/.local/state}/saintos"; mkdir -p "$state"
+        { echo "$(date '+%F %R') $disk: best $best"; printf '%s\n' "${results[@]}"; } > "$state/io-tune.txt"
+        echo
+        echo "Best on this disk: $best (was $before)."
+        if [ "$best" = "$before" ]; then echo "Nothing to change."; exit 0; fi
+        case "$disk" in nvme*) ;; *) echo "Not an NVMe disk: SaintOS sets NVMe disks only; set this one in a udev rule if you like."; exit 0 ;; esac
+        if [ "$yes" = 0 ]; then
+            [ -t 0 ] || { echo "Keep it with: saintctl io scheduler $best"; exit 0; }
+            read -r -p "Use $best for NVMe disks from now on? [Y/n] " a
+            [[ "$a" =~ ^[Nn] ]] && { echo "Kept $before."; exit 0; }
+        fi
+        run_root io-sched-save "$best" && echo "NVMe disks use $best from now on."
+        ;;
+    -h|--help|help) sed -n '3,/^set -uo/p' "$0" | sed '$d; s/^# \{0,1\}//' ;;
+    *) die "saintctl io [status|scheduler NAME|tune [DIR] [-y]]" ;;
+esac

@@ -63,6 +63,7 @@ elephant-menus
 fuzzel
 swaync
 swaybg
+awww
 hypridle
 hyprlock
 wl-clip-persist
@@ -84,6 +85,7 @@ playerctl
 pavucontrol
 easyeffects
 network-manager-applet
+iw
 bluez
 bluetui
 libnotify
@@ -134,3 +136,7 @@ firefox
 flatpak
 fwupd
 binary(gparted)
+diffutils
+procps
+nftables
+gpu-screen-recorder

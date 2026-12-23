@@ -1,0 +1,12 @@
+#!/bin/bash
+# The lock screen's bottom line: the light outside (Cathedral light), and the battery if there is one.
+light="$(cat "${XDG_STATE_HOME:-$HOME/.local/state}/saintos/light-shown" 2>/dev/null || true)"
+case "$light" in dawn) out="Dawn" ;; morning) out="Morning" ;; golden) out="Golden hour" ;; dusk) out="Dusk" ;; night) out="Night" ;; *) out="" ;; esac
+for b in /sys/class/power_supply/BAT*; do
+    [ -r "$b/capacity" ] || continue
+    pct="$(cat "$b/capacity")"; st="$(cat "$b/status" 2>/dev/null)"
+    case "$st" in Charging) st=", charging" ;; Full) st=", full" ;; *) st="" ;; esac
+    out="${out:+$out   ·   }Battery ${pct}%${st}"
+    break
+done
+printf '%s' "$out"

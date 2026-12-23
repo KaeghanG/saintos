@@ -1,0 +1,66 @@
+#!/bin/bash
+# summary: Firewall: nothing on the network gets in unless you let it; presets for Steam, LocalSend, Sunshine and more
+#
+# saintctl firewall                 on or off, and which presets let something in
+# saintctl firewall allow PRESET    let it in (from your own network only): steam, localsend, kdeconnect, sunshine, ssh, lan
+# saintctl firewall deny PRESET     shut it again
+# saintctl firewall listening       programs waiting for connections from the network, and whether they can get them
+# saintctl firewall on | off
+#
+# On by default: incoming connections are dropped unless this PC asked for them, so a program that opens a port (a
+# dev server, a game's host mode) is only reachable from this PC until you allow it. Steam's Remote Play and game
+# transfers between your own PCs are allowed out of the box. Outgoing traffic, containers and VMs are left alone.
+# "lan" opens everything to your own network, for a LAN party; deny it afterwards. Changes ask for your password.
+# Your own rules: /etc/saintos/firewall-custom.nft (nft "add rule inet saintos allow ..." lines).
+set -uo pipefail
+. /usr/libexec/saintos/lib.sh
+
+PRESETS=/usr/share/saintos/firewall/presets
+ON=/etc/saintos/firewall.d
+HELPER=/usr/libexec/saintos/firewall-helper
+as_root() { if [ "$(id -u)" = 0 ]; then "$HELPER" "$@"; else pkexec "$HELPER" "$@"; fi; }
+about() { sed -n '1s/^# *//p' "$PRESETS/$1.nft"; }
+names() { for f in "$PRESETS"/*.nft; do basename "$f" .nft; done; }
+
+case "${1:-status}" in
+    status)
+        if systemctl is-active -q saintos-firewall.service; then echo "Firewall: on (incoming connections need a preset)"
+        elif systemctl is-failed -q saintos-firewall.service; then echo "Firewall: failed to load (journalctl -u saintos-firewall)"
+        else echo "Firewall: off (saintctl firewall on)"; fi
+        echo
+        for n in $(names); do
+            if [ -e "$ON/$n.nft" ]; then mark="allowed"; else mark="       "; fi
+            printf '  %s  %-11s %s\n' "$mark" "$n" "$(about "$n")"
+        done
+        echo
+        echo "saintctl firewall allow NAME / deny NAME"
+        [ -e "$ON/lan.nft" ] && echo "Note: lan is allowed, so everything on your network can reach this PC. saintctl firewall deny lan when the party's over."
+        ;;
+    allow|deny)
+        [ -n "${2:-}" ] && [ -f "$PRESETS/${2}.nft" ] || die "saintctl firewall $1 PRESET: one of $(names | tr '\n' ' ')"
+        as_root "$1" "$2" || exit 1
+        if [ "$1" = allow ]; then echo "Allowed $2: $(about "$2")"; else echo "Shut $2."; fi
+        ;;
+    on|off)
+        as_root "$1" || exit 1
+        echo "Firewall $1."
+        ;;
+    listening)
+        command -v ss >/dev/null 2>&1 || die "needs ss (iproute2)"
+        on=0; systemctl is-active -q saintos-firewall.service && on=1
+        echo "Programs waiting for connections from the network (not just this PC):"
+        ss -H -tulnp 2>/dev/null | awk '
+            { split($5, a, ":"); port = a[length(a)]; addr = substr($5, 1, length($5) - length(port) - 1)
+              if (addr ~ /^(127\.|\[::1\]|::1)/ || addr ~ /%lo$/) next
+              prog = $7; sub(/^users:\(\("/, "", prog); sub(/".*/, "", prog); if (prog == "") prog = "(another user'"'"'s)"
+              key = $1 " " port; if (key in seen) next; seen[key] = 1
+              print $1, port, prog }' | while read -r proto port prog; do
+            printf '  %-4s %-6s %s\n' "$proto" "$port" "$prog"
+        done
+        echo
+        if [ "$on" = 1 ]; then echo "With the firewall on, other machines reach these only through a preset (saintctl firewall)."
+        else echo "The firewall is off: anything on your network can reach these."; fi
+        ;;
+    -h|--help|help) sed -n '3,/^set -uo/p' "$0" | sed '$d; s/^# \{0,1\}//' ;;
+    *) die "saintctl firewall [status|allow PRESET|deny PRESET|listening|on|off]" ;;
+esac

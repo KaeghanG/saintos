@@ -12,6 +12,7 @@ set -uo pipefail
 ICON_GAMING=$'\xef\x84\x9b'
 ICON_BALANCED=$'\xef\x89\x8e'
 ICON_BATTERY=$'\xef\x81\xac'
+ICON_OMEGA=$'\xef\x83\xa7'     # bolt (U+F0E7)
 ICON_SCHED=$'\xef\x8b\x9b'
 ICON_DOCTOR=$'\xef\x83\xb1'
 
@@ -82,6 +83,22 @@ profile_has() {
 
 # ── mode_current: map profile to human-readable mode name ───────────────
 # Uses the mode saved by `saintctl mode` while the power profile is still the one it set.
+# NVIDIA Dynamic Boost (laptops): lets the GPU take power the CPU isn't using, worth 15-25 W on many RTX laptops.
+# Run it for Gaming and Omega on mains power only; on battery it's no use and may keep the GPU from sleeping.
+# Called on every mode switch, and by the login and plug/unplug hook (saintctl powerd-sync).
+powerd_sync() {
+    local mode="${1:-$(mode_current)}" want=inactive p
+    ls -d /sys/class/power_supply/BAT* >/dev/null 2>&1 && [ -d /sys/bus/pci/drivers/nvidia ] || return 0
+    systemctl cat nvidia-powerd.service >/dev/null 2>&1 || return 0
+    if [ "$mode" = gaming ] || [ "$mode" = omega ]; then
+        for p in /sys/class/power_supply/*; do
+            [ "$(cat "$p/type" 2>/dev/null)" != Battery ] && [ "$(cat "$p/online" 2>/dev/null)" = 1 ] && want=active
+        done
+    fi
+    [ "$(systemctl is-active nvidia-powerd.service 2>/dev/null)" = "$want" ] && return 0
+    if [ "$want" = active ]; then run_root powerd on || true; else run_root powerd off || true; fi
+}
+
 mode_current() {
     local prof="${1-$(profile_current)}" saved_mode="" saved_prof=""
     if [ -r "$MODE_FILE" ]; then
@@ -134,7 +151,7 @@ Usage: saintctl <subcommand> [options]
 Subcommands:
   help, -h, --help     Show this help text
   status               Show system status (mode, profile, scheduler, zram, etc.)
-  mode <gaming|balanced|battery> [--quiet]  Set performance mode
+  mode <omega|gaming|balanced|battery> [--quiet]  Set performance mode
   sched list           List available schedulers and mark the current one
   sched <name> [preset] [--save]  Set scheduler (lavd, bpfland, flash, cosmos, rusty, p2dq)
   sched off [--save]   Disable sched_ext (kernel EEVDF)
@@ -213,18 +230,28 @@ cmd_status() {
 #               keeps game threads on the fast cores of Intel hybrid CPUs (scx_lavd did not always).
 #   balanced -> the kernel's own EEVDF scheduler (no sched_ext).
 #   battery  -> scx_lavd, powersave mode.
+#   omega    -> Gaming, plus: background services get a quarter of the CPU and disk time (game focus, always on),
+#               notifications wait (do not disturb), and games started now get the low-latency Proton settings.
+#               A game's own profile (saintctl game) can still pick its scheduler.
 cmd_mode() {
-    local mode="${1:-}" quiet=0 want_profile sched preset display_name real_profile a
+    local mode="${1:-}" quiet=0 want_profile sched preset display_name real_profile a prev_mode=""
     case "$mode" in
+        omega)    want_profile="performance"; sched="flash"; preset="performance"; display_name="Omega" ;;
         gaming)   want_profile="performance"; sched="flash"; preset="performance"; display_name="Gaming" ;;
         balanced) want_profile="balanced";    sched="";      preset="";            display_name="Balanced" ;;
         battery)  want_profile="power-saver"; sched="lavd";  preset="powersave";   display_name="Battery" ;;
         *)
-            printf 'Error: invalid mode "%s" (use gaming, balanced or battery)\n' "$mode" >&2
+            printf 'Error: invalid mode "%s" (use omega, gaming, balanced or battery)\n' "$mode" >&2
             exit 2
             ;;
     esac
     shift
+    # Upstream sched_ext dropped scx_flash after release 1.1.5 (Nov 2026). When an update takes it away: on Intel
+    # CPUs with P- and E-cores the kernel's own scheduler (it fills the P-cores first; lavd was measured putting game
+    # threads on E-cores, 27-33% fewer FPS on an i7-12700H), elsewhere lavd in its performance mode.
+    if [ "$sched" = flash ] && [ ! -x /usr/bin/scx_flash ]; then
+        if [ -d /sys/devices/cpu_atom ]; then sched=""; else sched="lavd"; fi
+    fi
     for a in "$@"; do
         [ "$a" = "--quiet" ] && quiet=1
     done
@@ -234,10 +261,24 @@ cmd_mode() {
         _yellow; printf 'Warning: this machine has no %s profile, using balanced\n' "$want_profile" >&2; _reset
         real_profile="balanced"
     fi
+    [ -r "$MODE_FILE" ] && read -r prev_mode _ < "$MODE_FILE"
     if command -v powerprofilesctl >/dev/null 2>&1; then
         powerprofilesctl set "$real_profile" 2>/dev/null || true
     fi
     printf '%s %s\n' "$mode" "$real_profile" > "$MODE_FILE" 2>/dev/null || true
+
+    powerd_sync "$mode"
+
+    local extra=""
+    if [ "$mode" = omega ]; then
+        run_root focus-on || true
+        command -v swaync-client >/dev/null 2>&1 && swaync-client --dnd-on >/dev/null 2>&1
+        extra=", background throttled, do not disturb"
+    elif [ "$prev_mode" = omega ]; then
+        # Leaving Omega. A game that is still running keeps its game focus (the game hook turns it off).
+        [ -f "${XDG_RUNTIME_DIR:-/tmp}/saintctl-pregame" ] || run_root focus-off || true
+        command -v swaync-client >/dev/null 2>&1 && swaync-client --dnd-off >/dev/null 2>&1
+    fi
 
     local sched_note="kernel scheduler"
     if sched_supported; then
@@ -255,8 +296,8 @@ cmd_mode() {
     fi
 
     refresh_bar
-    printf 'Mode: %s (%s profile, %s)\n' "$display_name" "$real_profile" "$sched_note"
-    if [ "$quiet" = 0 ]; then
+    printf 'Mode: %s (%s profile, %s%s)\n' "$display_name" "$real_profile" "$sched_note" "$extra"
+    if [ "$quiet" = 0 ] && [ "$mode" != omega ]; then
         notify "Mode: ${display_name}" "${real_profile} profile, ${sched_note}"
     fi
 }
@@ -392,12 +433,33 @@ _doctor_more() {
                 _doctor_ok "NVIDIA power" "asleep while idle (saves battery)"
                 (( ok++ ))
             else
-                _doctor_info "NVIDIA power" "$rs (fine while a game or video runs; if idle, something holds it awake: lsof /dev/nvidia*)"
+                _doctor_info "NVIDIA power" "$rs (fine while a game or video runs; if idle, see what holds it: saintctl gpu)"
+            fi
+            if grep -qs 'Runtime D3 status: *Not supported' /proc/driver/nvidia/gpus/*/power; then
+                _doctor_warn "NVIDIA deep sleep" "runtime D3 not supported: the GPU can't power off, costing watts all the time (a known driver/kernel regression on some RTX 50 laptops; an update usually fixes it)"
+                (( warn++ ))
             fi
         fi
     elif [ "${#gpus[@]}" -eq 1 ]; then
         _doctor_ok "GPU" "${gpus[0]}"
         (( ok++ ))
+    fi
+
+    # NVIDIA over sleep: without saving video memory, games and the desktop can come back black or crash on wake.
+    # Newer open modules save it from the kernel's own suspend hooks; older setups need nvidia-suspend.service.
+    if [ -r /proc/driver/nvidia/params ]; then
+        local notif preserve
+        notif="$(sed -n 's/^UseKernelSuspendNotifiers: //p' /proc/driver/nvidia/params)"
+        preserve="$(sed -n 's/^PreserveVideoMemoryAllocations: //p' /proc/driver/nvidia/params)"
+        if [ "${notif:-0}" != 0 ]; then
+            _doctor_ok "NVIDIA sleep" "video memory kept over sleep (kernel suspend notifiers)"; (( ok++ ))
+        elif [ "${preserve:-0}" != 0 ] && systemctl is-enabled -q nvidia-suspend.service 2>/dev/null; then
+            _doctor_ok "NVIDIA sleep" "video memory kept over sleep (nvidia-suspend.service)"; (( ok++ ))
+        elif [ "${preserve:-0}" != 0 ]; then
+            _doctor_warn "NVIDIA sleep" "the driver wants to keep video memory but nvidia-suspend.service is off: sudo systemctl enable nvidia-suspend.service nvidia-resume.service nvidia-hibernate.service"
+        else
+            _doctor_warn "NVIDIA sleep" "video memory isn't kept over sleep, so games can crash on wake: close them before suspending (or set NVreg_PreserveVideoMemoryAllocations=1 in /etc/modprobe.d)"
+        fi
     fi
 
     # NTSYNC in running games: a wineserver with /dev/ntsync open uses it.
@@ -682,6 +744,17 @@ cmd_doctor() {
         (( ok++ ))
     fi
 
+    # Btrfs "no copy-on-write" (chattr +C) on Steam folders, an old tip: it turns off checksums and compression, and
+    # Proton can no longer copy game prefixes as instant reflinks, so every new prefix is a full copy.
+    local sdir
+    for sdir in "$HOME/.local/share/Steam/steamapps" "$HOME/.local/share/Steam/steamapps/compatdata"; do
+        [ -d "$sdir" ] && [ "$(findmnt -no FSTYPE -T "$sdir" 2>/dev/null)" = btrfs ] || continue
+        if lsattr -d "$sdir" 2>/dev/null | awk '{ print $1 }' | grep -q C; then
+            _doctor_warn "Steam folder" "${sdir/#$HOME/~} has no-copy-on-write set (chattr +C): no checksums or compression, and Proton prefixes are full copies instead of instant ones. New files only: chattr -C it, then move the games out and back"
+            (( warn++ ))
+        fi
+    done
+
     _doctor_more
 
     # Summary line
@@ -695,6 +768,7 @@ cmd_waybar() {
     profile="$(profile_current)"
     mode="$(mode_current "$profile")"
     case "$mode" in
+        omega)    icon="${ICON_OMEGA}";   class_name="omega" ;;
         gaming)   icon="${ICON_GAMING}";  class_name="gaming" ;;
         battery)  icon="${ICON_BATTERY}"; class_name="battery" ;;
         *)        icon="${ICON_BALANCED}";class_name="balanced" ;;
@@ -707,6 +781,7 @@ cmd_waybar() {
     profile="${profile//\"/\\\"}"
     mode_display="$mode"
     case "$mode" in
+        omega)    mode_display="OMEGA" ;;
         gaming)   mode_display="GAME" ;;
         battery)  mode_display="BATT" ;;
         *)        mode_display="BAL" ;;
@@ -729,6 +804,7 @@ cmd_menu() {
     . /usr/libexec/saintos/lib.sh
 
     local lines=(
+        "${ICON_OMEGA}  Omega mode (everything for the game)"
         "${ICON_GAMING}  Gaming mode"
         "${ICON_BALANCED}  Balanced mode"
         "${ICON_BATTERY}  Battery mode"
@@ -737,12 +813,21 @@ cmd_menu() {
         "${ICON_SCHED}  Scheduler: flash"
         "${ICON_SCHED}  Scheduler: cosmos"
         "${ICON_SCHED}  Scheduler: off (kernel EEVDF)"
+        "  Couch mode (Gjallarhorn full screen, for a controller)"
+        "  Sanctuary (quiet and bare, for ranked games and streams)"
         "  Change the theme"
+        "  Rice packs (share your setup, try someone else's)"
         "  Night light on/off"
         "  Update everything"
+        "  Performance guard (speed after updates)"
         "  Proton versions (GE, CachyOS)"
         "${ICON_DOCTOR}  System doctor"
+        "  Why is it slow? (live check)"
+        "  Niri config: history and undo"
+        "  Free disk space"
+        "  Firewall"
         "  Tweak Center"
+        "  Game profiles"
     )
     # Live session: installing comes first.
     [ -e /etc/saintos/live-session ] && lines=("  Install SaintOS" "${lines[@]}")
@@ -753,6 +838,7 @@ cmd_menu() {
     [ -z "$sel" ] && exit 0
 
     case "$sel" in
+        *"Omega mode"*)      cmd_mode omega ;;
         *"Gaming mode"*)     cmd_mode gaming ;;
         *"Balanced mode"*)   cmd_mode balanced ;;
         *"Battery mode"*)    cmd_mode battery ;;
@@ -761,12 +847,21 @@ cmd_menu() {
         *"Scheduler: flash"*) cmd_sched_set flash auto ;;
         *"Scheduler: cosmos"*) cmd_sched_set cosmos auto ;;
         *"off (kernel EEVDF)"*) cmd_sched_off ;;
+        *"Couch mode"*)      exec "${CMD_DIR}/session" switch couch ;;
+        *"Sanctuary"*)       exec "${CMD_DIR}/sanctuary" toggle ;;
         *"Change the theme"*) exec "${CMD_DIR}/theme" menu ;;
+        *"Rice packs"*)      exec "${CMD_DIR}/rice" menu ;;
         *"Night light"*)     exec "${CMD_DIR}/nightlight" toggle ;;
         *"Update everything"*) setsid -f alacritty --class saintos-float --hold -e saintctl update >/dev/null 2>&1 ;;
+        *"Performance guard"*) setsid -f alacritty --class saintos-float --hold -e saintctl guard >/dev/null 2>&1 ;;
         *"Proton versions"*) setsid -f alacritty --class saintos-float --hold -e sh -c 'saintctl proton list; echo; echo "Install: saintctl proton install ge   (or cachyos)"; exec "${SHELL:-bash}"' >/dev/null 2>&1 ;;
         *"System doctor"*)   setsid -f alacritty --class saintos-float --hold -e saintctl doctor >/dev/null 2>&1 ;;
+        *"Why is it slow"*)  setsid -f alacritty --class saintos-float -e saintctl why --watch >/dev/null 2>&1 ;;
+        *"Niri config"*)     setsid -f alacritty --class saintos-float --hold -e sh -c 'saintctl config; echo; saintctl config history | head -n 15; echo; echo "saintctl config undo     put back the last working version"; echo "saintctl config diff     what changed"; exec "${SHELL:-bash}"' >/dev/null 2>&1 ;;
+        *"Free disk space"*) setsid -f alacritty --class saintos-float --hold -e saintctl clean >/dev/null 2>&1 ;;
+        *"Firewall"*)        setsid -f alacritty --class saintos-float --hold -e sh -c 'saintctl firewall; echo; echo "saintctl firewall allow localsend|kdeconnect|sunshine|ssh|lan"; echo "saintctl firewall listening   what is waiting for connections"; exec "${SHELL:-bash}"' >/dev/null 2>&1 ;;
         *"Tweak Center"*)    setsid -f "${CMD_DIR}/tweaks" >/dev/null 2>&1 ;;
+        *"Game profiles"*)   setsid -f alacritty --class saintos-float --hold -e sh -c 'saintctl game list; echo; saintctl game --help; exec "${SHELL:-bash}"' >/dev/null 2>&1 ;;
         *"Install SaintOS"*) setsid -f alacritty --class saintos-installer -o window.dimensions.columns=100 -o window.dimensions.lines=32 -e sudo saint-install >/dev/null 2>&1 ;;
     esac
 }
@@ -778,13 +873,33 @@ cmd_game_hook() {
 
     case "$action" in
         start)
-            # If state file does NOT exist, save current state and switch to gaming
+            # If state file does NOT exist, save current state and switch to the game's mode
             if [ ! -f "$state_file" ]; then
-                printf 'mode=%s\n' "$(mode_current)" > "$state_file"
+                local cur_mode want_mode g_mode="" g_sched="" g_preset=""
+                cur_mode="$(mode_current)"
+                printf 'mode=%s\n' "$cur_mode" > "$state_file"
                 printf 'sched=%s\n' "$(sched_current)" >> "$state_file"
-                cmd_mode gaming --quiet
+                # saint-game writes the starting game's profile here (MODE, SCHED, SCHED_PRESET).
+                local gp="${XDG_RUNTIME_DIR:-/tmp}/saintos/game-profile"
+                if [ -r "$gp" ]; then
+                    g_mode="$(sed -n 's/^MODE=//p' "$gp" | tail -n 1)"
+                    g_sched="$(sed -n 's/^SCHED=//p' "$gp" | tail -n 1)"
+                    g_preset="$(sed -n 's/^SCHED_PRESET=//p' "$gp" | tail -n 1)"
+                fi
+                want_mode=gaming
+                { [ "$cur_mode" = omega ] || [ "$g_mode" = omega ]; } && want_mode=omega
+                cmd_mode "$want_mode" --quiet
+                if sched_supported && [ -n "$g_sched" ]; then
+                    if [ "$g_sched" = eevdf ]; then
+                        run_root sched-off || true
+                    elif validate_sched "$g_sched"; then
+                        validate_preset "${g_preset:-performance}" || g_preset=performance
+                        run_root sched-run "$g_sched" "${g_preset:-performance}" || true
+                    fi
+                fi
                 run_root focus-on || true
-                notify "Game on" "Gaming mode and focus mode until you quit"
+                [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/saintos/wifi-game-lock-off" ] || run_root wifi-game on || true
+                [ "$want_mode" = omega ] || notify "Game on" "Gaming mode and focus mode until you quit"
             fi
             ;;
         end)
@@ -807,9 +922,10 @@ cmd_game_hook() {
                     fi
                 fi
 
-                run_root focus-off || true
+                [ "$saved_mode" = omega ] || run_root focus-off || true
+                run_root wifi-game off || true
                 rm -f "$state_file"
-                notify "Game over" "Back to ${saved_mode} mode"
+                [ "$saved_mode" = omega ] || notify "Game over" "Back to ${saved_mode} mode"
             fi
             ;;
     esac
@@ -851,6 +967,7 @@ main() {
         doctor)               cmd_doctor ;;
         waybar)               cmd_waybar ;;
         menu)                 cmd_menu ;;
+        powerd-sync)          powerd_sync ;;   # internal: the login and plug/unplug hook
         game-hook)
             if [ $# -lt 1 ]; then
                 printf 'Error: game-hook requires start or end\n' >&2

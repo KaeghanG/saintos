@@ -1,0 +1,22 @@
+#!/bin/bash
+# summary: Run a long job (a build, a compress, an encode) so it only gets CPU your game isn't using
+#
+# saintctl bg make -j16          the build takes every core the game leaves idle, and none it wants
+# saintctl bg cargo build --release
+#
+# The job runs in its own group with the lowest CPU weight (idle), at nice 19 and idle disk priority, so it
+# finishes quickly when nothing else wants the CPU and steps aside the moment a game does. Both, because the group
+# weight decides between apps in their own groups and nice decides under sched_ext schedulers that skip groups. Disk priority only helps
+# on disks using BFQ (spinning disks); NVMe disks keep game reads quick with Kyber instead.
+set -uo pipefail
+. /usr/libexec/saintos/lib.sh
+
+case "${1:-}" in
+    ""|-h|--help|help) sed -n '3,/^set -uo/p' "$0" | sed '$d; s/^# \{0,1\}//'; [ -n "${1:-}" ]; exit ;;
+esac
+command -v "$1" >/dev/null 2>&1 || die "no such command: $1"
+# Its own cgroup through the systemd user manager when there is one (a normal login); plain nice otherwise.
+if [ -S "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/systemd/private" ] && command -v systemd-run >/dev/null 2>&1; then
+    exec systemd-run --user --scope --quiet --collect --expand-environment=no -p CPUWeight=idle -- nice -n 19 ionice -c 3 "$@"
+fi
+exec nice -n 19 ionice -c 3 "$@"

@@ -1,0 +1,6 @@
+[Unit]
+Description=SaintOS: plugged in or unplugged (saintctl battery)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/saintos/power-change

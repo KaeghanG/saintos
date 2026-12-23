@@ -1,0 +1,130 @@
+#!/bin/bash
+# summary: Niri config safety net: every working version saved, broken edits caught with the line, one-step undo
+#
+# saintctl config               is your Niri config working, and how many versions are saved
+# saintctl config history       saved versions, newest first
+# saintctl config diff [N]      what you changed since version N (default: the newest saved one)
+# saintctl config undo          put back the newest saved version that differs from what's there now
+# saintctl config restore N     put back version N
+# saintctl config check         check it now (runs by itself each time you save ~/.config/niri/config.kdl)
+#
+# Every time you save ~/.config/niri/config.kdl, SaintOS checks it with `niri validate`. A version that works is kept
+# (the last 50); one that doesn't gets a notification with the line that's wrong. If the config is broken when you log
+# in, SaintOS starts with the newest working version and keeps the broken one next to it, so a typo never costs you
+# your keys. Nothing leaves your PC.
+set -uo pipefail
+. /usr/libexec/saintos/lib.sh
+
+CFG="$HOME/.config/niri/config.kdl"
+HIST="${XDG_STATE_HOME:-$HOME/.local/state}/saintos/config-history"
+KEEP=50
+
+versions() { ls -1 "$HIST"/v-*.kdl 2>/dev/null | sort -r; }   # newest first
+newest() { versions | head -n 1; }
+nth() { versions | sed -n "${1}p"; }
+same() { [ -f "$1" ] && [ -f "$2" ] && [ "$(sha256sum < "$1")" = "$(sha256sum < "$2")" ]; }
+
+# problem FILE: empty when Niri accepts it, else what's wrong and where ("config.kdl line 393: found `}`, expected ...").
+problem() {
+    local out where what file
+    command -v niri >/dev/null 2>&1 || return 0
+    out="$(niri validate -c "$1" 2>&1)" && return 0
+    out="$(printf '%s\n' "$out" | sed 's/\x1b\[[0-9;]*m//g')"
+    what="$(printf '%s\n' "$out" | grep -E '^Error: +× ' | grep -v 'error loading config' | head -n 1 | sed 's/^Error: *× *//')"
+    [ -n "$what" ] || what="$(printf '%s\n' "$out" | grep -v '^\s*$' | tail -n 1)"
+    [ "${#what}" -le 110 ] || what="${what:0:107}..."
+    file="$(printf '%s\n' "$out" | grep -oE '\[[A-Za-z0-9_.-]+\.kdl:[0-9]+' | head -n 1 | tr -d '[' | cut -d: -f1)"
+    where="$(printf '%s\n' "$out" | awk '/^ *[0-9]+ │/ { n = $1 } /^ *· / && n { print n; exit }')"
+    if [ -n "$file" ] && [ -n "$where" ]; then printf '%s line %s: %s\n' "$file" "$where" "$what"
+    else printf '%s\n' "$what"; fi
+}
+
+save() {   # save FILE: keep a working version (skipped when it matches the newest), then trim to KEEP
+    local n
+    mkdir -p "$HIST"
+    same "$1" "$(newest)" && return 0
+    n="$HIST/v-$(date +%Y%m%d-%H%M%S).kdl"
+    [ ! -e "$n" ] || n="${n%.kdl}-$$.kdl"
+    cp -f "$1" "$n"
+    versions | tail -n +$(( KEEP + 1 )) | xargs -r rm -f
+}
+
+put_back() {   # put_back FILE: make it the config, keeping what was there (as a version, or as broken-*.kdl)
+    local tmp
+    [ -f "$1" ] || die "no such version"
+    if [ -f "$CFG" ]; then
+        if [ -z "$(problem "$CFG")" ]; then save "$CFG"; else mkdir -p "$HIST"; cp -f "$CFG" "$HIST/broken-$(date +%Y%m%d-%H%M%S).kdl"; fi
+    fi
+    mkdir -p "$(dirname "$CFG")"
+    tmp="$(mktemp "$CFG.XXXXXX")"
+    cp -f "$1" "$tmp" && mv -f "$tmp" "$CFG"
+}
+
+when() { local b; b="$(basename "$1" .kdl)"; b="${b#v-}"; date -d "${b:0:8} ${b:9:2}:${b:11:2}:${b:13:2}" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo "$b"; }
+
+case "${1:-status}" in
+    status)
+        [ -f "$CFG" ] || { echo "No ~/.config/niri/config.kdl yet."; exit 0; }
+        p="$(problem "$CFG")"
+        if [ -z "$p" ]; then echo "Niri config: working"; else echo "Niri config: broken ($p)"; echo "  saintctl config undo puts back the newest working version."; fi
+        echo "Saved versions: $(versions | wc -l) (saintctl config history)"
+        ;;
+    history)
+        i=0
+        while read -r f; do
+            i=$(( i + 1 ))
+            mark=""; same "$f" "$CFG" && mark="   <- now"
+            printf '%3d  %s  %5d lines%s\n' "$i" "$(when "$f")" "$(wc -l < "$f")" "$mark"
+        done < <(versions)
+        [ "$i" -gt 0 ] || echo "No saved versions yet: one is kept each time you save a working config."
+        ls "$HIST"/broken-*.kdl >/dev/null 2>&1 && echo "Broken versions kept from logins: $(ls "$HIST"/broken-*.kdl | wc -l) (in $HIST)"
+        ;;
+    diff)
+        f="$(nth "${2:-1}")"; [ -n "$f" ] || die "no version ${2:-1} (saintctl config history)"
+        diff -u --label "version ${2:-1} ($(when "$f"))" --label "now" "$f" "$CFG" && echo "No changes since version ${2:-1}."
+        ;;
+    undo)
+        f=""
+        while read -r v; do same "$v" "$CFG" || { f="$v"; break; }; done < <(versions)
+        [ -n "$f" ] || die "no earlier working version saved yet"
+        put_back "$f"
+        echo "Put back the version from $(when "$f"). Niri picks it up at once; saintctl config undo again goes one further back."
+        ;;
+    restore)
+        [[ "${2:-}" =~ ^[0-9]+$ ]] || die "saintctl config restore N (numbers from saintctl config history)"
+        f="$(nth "$2")"; [ -n "$f" ] || die "no version $2 (saintctl config history)"
+        put_back "$f"
+        echo "Put back version $2 ($(when "$f"))."
+        ;;
+    check)   # saintos-config.path, on every save
+        [ -f "$CFG" ] || exit 0
+        p="$(problem "$CFG")"
+        if [ -z "$p" ]; then save "$CFG"
+        else saint_notify -u critical "Niri config has a mistake" "$p
+Niri keeps the last working one running. saintctl config undo puts it back in the file."; fi
+        ;;
+    login)   # niri-session, before Niri starts: a broken config is swapped for the newest working one
+        [ -f "$CFG" ] || exit 0
+        p="$(problem "$CFG")"
+        if [ -z "$p" ]; then save "$CFG"; exit 0; fi
+        f="$(newest)"; [ -n "$f" ] || exit 0
+        # Only when the saved one works today (a missing include file breaks both the same way).
+        tmp="$(mktemp "$CFG.XXXXXX")"; cp -f "$f" "$tmp"
+        if [ -n "$(problem "$tmp")" ]; then rm -f "$tmp"; exit 0; fi
+        rm -f "$tmp"
+        b="$HIST/broken-$(date +%Y%m%d-%H%M%S).kdl"
+        cp -f "$CFG" "$b"
+        tmp="$(mktemp "$CFG.XXXXXX")"; cp -f "$f" "$tmp" && mv -f "$tmp" "$CFG"
+        mkdir -p "${XDG_RUNTIME_DIR:-/tmp}/saintos"
+        printf 'Your Niri config had a mistake (%s), so SaintOS started with your last working one from %s. The broken one is saved as %s.\n' \
+            "$p" "$(when "$f")" "$b" > "${XDG_RUNTIME_DIR:-/tmp}/saintos/config-restored"
+        ;;
+    notice)   # at login, once Niri is up: tell about a swap made by `login`
+        f="${XDG_RUNTIME_DIR:-/tmp}/saintos/config-restored"
+        [ -f "$f" ] || exit 0
+        saint_notify -u critical "Niri config restored" "$(cat "$f")"
+        rm -f "$f"
+        ;;
+    -h|--help|help) sed -n '3,/^set -uo/p' "$0" | sed '$d; s/^# \{0,1\}//' ;;
+    *) die "saintctl config [status|history|diff [N]|undo|restore N|check]" ;;
+esac

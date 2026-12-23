@@ -1,0 +1,268 @@
+#!/bin/bash
+# summary: Why does it feel slow? CPU, memory and disk pressure, heat, power, refresh rate and the GPU games run on
+#
+# saintctl why            check now: problems first, each with what to do about it
+# saintctl why --all      also list everything that's fine
+# saintctl why --watch    check again every 3 seconds until Ctrl+C (leave it open while a game stutters)
+#
+# Reads what the kernel already counts (pressure stall information, temperatures, throttle counters) and what each
+# program has open, so it costs nothing to run and changes nothing. It never wakes a sleeping NVIDIA GPU.
+set -uo pipefail
+. /usr/libexec/saintos/lib.sh
+
+ALL=0; WATCH=0
+for a in "$@"; do
+    case "$a" in
+        --all|-a) ALL=1 ;;
+        --watch|-w) WATCH=1 ;;
+        -h|--help|help) sed -n '3,/^set -uo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
+        *) die "saintctl why [--all] [--watch]" ;;
+    esac
+done
+
+BAD=(); WARN=(); OK=()
+bad() { BAD+=("$1"); }
+warn() { WARN+=("$1"); }
+ok() { OK+=("$1"); }
+
+# Programs that are the desktop itself, not what you're running.
+DESKTOP_RE='^(niri|Xwayland|xwayland-satell|waybar|walker|swaync|hyprlock|swaybg|awww-daemon|alacritty|nautilus|steamwebhelper|pipewire|wireplumber|pipewire-pulse|gnome-shell|xdg-desktop-por|top|ps|saintctl|why|bash)$'
+
+psi() {   # psi RESOURCE some|full: the share of the last 10 seconds that programs stalled on it, in whole percent
+    awk -v k="$2" '$1 == k { sub("avg10=", "", $2); printf "%d\n", $2 + 0.5 }' "/proc/pressure/$1" 2>/dev/null
+}
+gb() { awk -v k="$1" 'BEGIN { printf "%.1f", k / 1048576 }'; }   # KiB -> GB
+
+# One CPU sample for everything below: "pid pcpu comm" for the busiest programs, over half a second.
+CPU_SAMPLE=""
+sample_cpu() {
+    CPU_SAMPLE="$(env -u XDG_CONFIG_HOME HOME=/nonexistent LC_ALL=C top -b -n 2 -d 0.5 -o %CPU -w 512 2>/dev/null | awk '
+        /^ *PID / { block++; next }
+        block == 2 && NF >= 12 && $9 + 0 > 0 { print $1, $9, $12 }' | head -n 20)"
+}
+busiest() {   # busiest N: "name (42%), name (17%)" of the top N that aren't the desktop
+    printf '%s\n' "$CPU_SAMPLE" | awk -v n="$1" -v re="$DESKTOP_RE" '
+        NF == 3 && $3 !~ re && c < n { printf "%s%s (%d%%)", (c ? ", " : ""), $3, $2 + 0.5; c++ }'
+}
+
+check_cpu() {
+    local c; c="$(psi cpu some)"
+    [ -n "$c" ] || return 0
+    if [ "$c" -ge 75 ]; then bad "CPU: maxed out, programs waited for it ${c}% of the last 10 s. Busiest: $(busiest 3). Close what you don't need."
+    elif [ "$c" -ge 40 ]; then warn "CPU: busy, programs waited for it ${c}% of the last 10 s. Busiest: $(busiest 3)."
+    else ok "CPU: has room (programs waited ${c}% of the time)"; fi
+}
+
+check_memory() {
+    local full avail total pct swapt swapf
+    full="$(psi memory full)"
+    avail="$(awk '/^MemAvailable:/ { print $2 }' /proc/meminfo)"; total="$(awk '/^MemTotal:/ { print $2 }' /proc/meminfo)"
+    pct=$(( avail * 100 / total ))
+    swapt="$(awk '/^SwapTotal:/ { print $2 }' /proc/meminfo)"; swapf="$(awk '/^SwapFree:/ { print $2 }' /proc/meminfo)"
+    local top; top="$(ps -eo rss=,comm= --sort=-rss | awk -v re="$DESKTOP_RE" '$2 !~ re && c < 3 { printf "%s%s (%.1f GB)", (c ? ", " : ""), $2, $1 / 1048576; c++ }')"
+    if [ "${full:-0}" -ge 5 ]; then
+        bad "Memory: running out, everything stalled ${full}% of the last 10 s while the system freed memory. Biggest: $top. Close one of them."
+    elif [ "$pct" -lt 10 ]; then
+        warn "Memory: only $(gb "$avail") GB of $(gb "$total") GB free. Biggest: $top."
+    else
+        ok "Memory: $(gb "$avail") GB of $(gb "$total") GB free"
+    fi
+    if [ "${swapt:-0}" -gt 0 ] && [ $(( (swapt - swapf) * 100 / swapt )) -ge 60 ]; then
+        warn "Swap (zram): $(gb $(( swapt - swapf ))) GB in use. Fine for idle apps, but a game swapping will stutter."
+    fi
+}
+
+check_disk() {
+    local io dir avail size use; io="$(psi io full)"
+    if [ "${io:-0}" -ge 20 ]; then bad "Disk: everything stalled waiting for the disk ${io}% of the last 10 s (a download, an update or a big copy?)."
+    elif [ "${io:-0}" -ge 8 ]; then warn "Disk: programs waited for the disk ${io}% of the last 10 s."
+    else ok "Disk: keeping up"; fi
+    for dir in / "$HOME"; do
+        read -r size avail use < <(df -Pk "$dir" 2>/dev/null | awk 'NR == 2 { print $2, $4, $5 }')
+        [ -n "${size:-}" ] || continue
+        if [ "$avail" -lt $(( 5 * 1048576 )) ] || [ "${use%\%}" -ge 97 ]; then
+            bad "Space: only $(gb "$avail") GB free on $(df -P "$dir" | awk 'NR == 2 { print $6 }'). Updates and shader caches need room: saintctl clean"
+        elif [ "$avail" -lt $(( 20 * 1048576 )) ]; then
+            warn "Space: $(gb "$avail") GB free on $(df -P "$dir" | awk 'NR == 2 { print $6 }'). saintctl clean frees some."
+        fi
+        [ "$dir" = / ] && [ "$(df -P / | awk 'NR == 2 { print $1 }')" = "$(df -P "$HOME" | awk 'NR == 2 { print $1 }')" ] && break
+    done
+}
+
+# Heat: the CPU's hottest sensor, and how often it has slowed itself down to cool.
+THROTTLE_START=""
+throttle_count() { cat /sys/devices/system/cpu/cpu*/thermal_throttle/package_throttle_count 2>/dev/null | awk '{ s += $1 } END { print s + 0 }'; }
+cpu_temp() {
+    local h n t best=""
+    for h in /sys/class/hwmon/hwmon*; do
+        n="$(cat "$h/name" 2>/dev/null)"
+        case "$n" in coretemp|k10temp|zenpower) ;; *) continue ;; esac
+        for t in "$h"/temp*_input; do
+            [ -r "$t" ] || continue
+            t=$(( $(cat "$t") / 1000 )); [ -z "$best" ] || [ "$t" -gt "$best" ] && best=$t
+        done
+    done
+    printf '%s\n' "$best"
+}
+check_heat() {
+    local t n; t="$(cpu_temp)"; n="$(throttle_count)"
+    if [ -n "$t" ]; then
+        if [ "$t" -ge 95 ]; then bad "CPU heat: ${t}°C, so it slows itself down. Check the vents and fans; a cooling pad helps laptops."
+        elif [ "$t" -ge 88 ]; then warn "CPU heat: ${t}°C, close to where it slows itself down."
+        else ok "CPU heat: ${t}°C"; fi
+    fi
+    if [ -n "$THROTTLE_START" ] && [ "$n" -gt "$THROTTLE_START" ]; then
+        bad "CPU heat: it slowed itself down $(( n - THROTTLE_START )) times since this check started."
+    elif [ -z "$THROTTLE_START" ] && [ "$n" -gt 0 ]; then
+        ok "CPU heat: slowed itself down $n times since boot (normal under long loads; saintctl why --watch shows if it happens now)"
+    fi
+}
+
+# GPUs: what each card is, and whether the NVIDIA one is asleep (asking it anything would wake it).
+gpu_vendor() { case "$(cat "$1/vendor" 2>/dev/null)" in 0x10de) echo NVIDIA ;; 0x8086) echo Intel ;; 0x1002) echo AMD ;; *) echo other ;; esac; }
+GPU_DEVS=()
+list_gpus() {
+    local c d seen=" "
+    for c in /sys/class/drm/card[0-9]*; do
+        [ -e "$c/device/vendor" ] || continue
+        d="$(readlink -f "$c/device")"
+        case "$seen" in *" $d "*) continue ;; esac
+        seen+="$d "; GPU_DEVS+=("$d")
+    done
+}
+check_gpu() {
+    local d v st line temp reasons pstate
+    for d in "${GPU_DEVS[@]}"; do
+        v="$(gpu_vendor "$d")"
+        case "$v" in
+            NVIDIA)
+                st="$(cat "$d/power/runtime_status" 2>/dev/null)"
+                if [ "$st" = suspended ]; then ok "NVIDIA GPU: asleep (nothing is using it)"; continue; fi
+                command -v nvidia-smi >/dev/null 2>&1 || continue
+                line="$(nvidia-smi --query-gpu=temperature.gpu,clocks_event_reasons.active,pstate --format=csv,noheader,nounits 2>/dev/null \
+                    || nvidia-smi --query-gpu=temperature.gpu,clocks_throttle_reasons.active,pstate --format=csv,noheader,nounits 2>/dev/null)"
+                [ -n "$line" ] || continue
+                IFS=', ' read -r temp reasons pstate <<< "$line"
+                reasons=$(( ${reasons:-0} ))
+                if [ $(( reasons & 0x60 )) -ne 0 ]; then bad "NVIDIA GPU: ${temp}°C and slowing down to cool."
+                elif [ $(( reasons & 0x84 )) -ne 0 ]; then warn "NVIDIA GPU: held back by its power limit (normal on laptops at full load; plugged in?)."
+                else ok "NVIDIA GPU: ${temp}°C, $pstate"; fi ;;
+            AMD)
+                temp="$(cat "$d"/hwmon/hwmon*/temp1_input 2>/dev/null | head -n 1)"
+                [ -n "$temp" ] || continue
+                temp=$(( temp / 1000 ))
+                if [ "$temp" -ge 100 ]; then bad "AMD GPU: ${temp}°C, hot enough to slow down."; else ok "AMD GPU: ${temp}°C"; fi ;;
+        esac
+    done
+}
+
+# Games: busy programs with a GPU open. On a laptop with two GPUs, the slow built-in one is the usual surprise.
+proc_gpu() {   # proc_gpu PID: the vendor of the GPU it renders on (NVIDIA, Intel, AMD), empty if none
+    local f t r=""
+    for f in /proc/"$1"/fd/*; do
+        t="$(readlink "$f" 2>/dev/null)" || continue
+        case "$t" in
+            /dev/nvidia[0-9]*) echo NVIDIA; return ;;
+            /dev/dri/renderD*) r="$(gpu_vendor "/sys/class/drm/${t##*/}/device")" ;;
+        esac
+    done
+    printf '%s\n' "$r"
+}
+check_games() {
+    local pid pcpu comm g n=0 hybrid=0
+    [ "${#GPU_DEVS[@]}" -ge 2 ] && hybrid=1
+    while read -r pid pcpu comm; do
+        [ -n "$pid" ] || continue
+        [[ "$comm" =~ $DESKTOP_RE ]] && continue
+        [ "${pcpu%.*}" -ge 10 ] 2>/dev/null || continue
+        g="$(proc_gpu "$pid")"; [ -n "$g" ] || continue
+        n=$(( n + 1 )); GAME_RUNNING=1
+        if [ "$hybrid" = 1 ] && [ "$g" != NVIDIA ] && [ -n "$(for d in "${GPU_DEVS[@]}"; do [ "$(gpu_vendor "$d")" = NVIDIA ] && echo y; done)" ]; then
+            bad "GPU: $comm runs on the built-in $g GPU, not the NVIDIA one. Start it with saint-game (Steam: saintctl launch-options does every game at once)."
+        else
+            ok "GPU: $comm runs on the $g GPU"
+        fi
+    done <<< "$CPU_SAMPLE"
+}
+
+check_power() {
+    local p ps onbat=0 prof epp
+    for p in /sys/class/power_supply/*; do
+        [ "$(cat "$p/type" 2>/dev/null)" = Mains ] || continue
+        [ "$(cat "$p/online" 2>/dev/null)" = 0 ] && ls /sys/class/power_supply/BAT* >/dev/null 2>&1 && onbat=1
+    done
+    prof="$(powerprofilesctl get 2>/dev/null || true)"
+    epp="$(cat /sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference 2>/dev/null || true)"
+    if [ "$onbat" = 1 ]; then
+        if [ "$GAME_RUNNING" = 1 ]; then warn "Power: on battery, so the CPU and GPU are held back. Plug in for full speed."
+        else ok "Power: on battery"; fi
+    fi
+    if [ "$GAME_RUNNING" = 1 ] && [ -n "$prof" ] && [ "$prof" != performance ]; then
+        warn "Power: the $prof profile while a game runs. Gaming mode switches to performance when the game starts through saint-game."
+    elif [ -n "$prof" ]; then
+        ok "Power: $prof profile${epp:+ (CPU: $epp)}"
+    fi
+    if pgrep -x 'scx_[a-z0-9]*' >/dev/null 2>&1; then ok "CPU scheduler: $(pgrep -ax 'scx_[a-z0-9]*' | awk '{ print $2 }' | head -n 1 | xargs -r basename)"
+    else ok "CPU scheduler: the kernel's own (EEVDF)"; fi
+}
+
+# Monitors: running below their best refresh rate is the most common "it feels choppy".
+check_display() {
+    command -v niri >/dev/null 2>&1 && [ -n "${NIRI_SOCKET:-}" ] || return 0
+    local line
+    while IFS=$'\t' read -r name cur best res vrr; do
+        [ -n "$name" ] || continue
+        if [ "$cur" -lt $(( best - 1500 )) ]; then
+            bad "Monitor $name: runs at $(( cur / 1000 )) Hz but can do $(( best / 1000 )) Hz at $res. In ~/.config/niri/config.kdl: output \"$name\" { mode \"$res@$(awk -v b="$best" 'BEGIN { printf "%.3f", b / 1000 }')\"; }"
+        else
+            ok "Monitor $name: $(( cur / 1000 )) Hz at $res${vrr:+, VRR $vrr}"
+        fi
+    done < <(niri msg --json outputs 2>/dev/null | jq -r '
+        (if type == "object" then [.[]] else . end)[] | select(.current_mode != null)
+        | .modes[.current_mode] as $c
+        | [.name, $c.refresh_rate,
+           ([.modes[] | select(.width == $c.width and .height == $c.height) | .refresh_rate] | max),
+           "\($c.width)x\($c.height)", (if .vrr_supported then (if .vrr_enabled then "on" else "off" end) else "" end)] | @tsv' 2>/dev/null)
+}
+
+# Background work that eats CPU or disk: shader builds, updates, compilers, indexers.
+check_background() {
+    local found
+    found="$(printf '%s\n' "$CPU_SAMPLE" | awk '
+        $3 ~ /^(fossilize_repla|moss|flatpak|packagekitd|rustc|cc1|cc1plus|ld\.lld|ld|clang|make|ninja|cargo|ffmpeg|localsearch|tracker-miner-f|baloo_file|updatedb|rsync|tar|zstd|xz)/ && $2 >= 20 {
+            if (!($3 in n)) order[++k] = $3; n[$3]++; p[$3] += $2 }
+        END { for (i = 1; i <= k; i++) { x = order[i]
+            printf "%s%s%s (%d%%)", (i > 1 ? ", " : ""), x, (n[x] > 1 ? " x" n[x] : ""), p[x] + 0.5 } }')"
+    if [ -n "$found" ]; then
+        case "$found" in *fossilize*) found="$found. fossilize_replay is Steam building shaders; it runs at idle priority, so games still come first" ;; esac
+        warn "Background: $found."
+    fi
+}
+
+run_checks() {
+    BAD=(); WARN=(); OK=(); GAME_RUNNING=0
+    sample_cpu
+    check_games; check_cpu; check_memory; check_disk; check_heat; check_gpu; check_power; check_display; check_background
+    local l
+    for l in "${BAD[@]}"; do printf '\033[1;31m✗\033[0m %s\n' "$l"; done
+    for l in "${WARN[@]}"; do printf '\033[1;33m!\033[0m %s\n' "$l"; done
+    if [ "$ALL" = 1 ] || [ $(( ${#BAD[@]} + ${#WARN[@]} )) -eq 0 ]; then
+        for l in "${OK[@]}"; do printf '\033[32m✓\033[0m %s\n' "$l"; done
+    else
+        printf '\033[32m✓\033[0m %d other checks are fine (saintctl why --all lists them)\n' "${#OK[@]}"
+    fi
+    [ $(( ${#BAD[@]} + ${#WARN[@]} )) -gt 0 ] || printf '\nNothing here is holding the PC back right now.\n'
+}
+
+GAME_RUNNING=0
+list_gpus
+if [ "$WATCH" = 1 ]; then
+    THROTTLE_START="$(throttle_count)"
+    trap 'printf "\n"; exit 0' INT
+    while :; do
+        out="$(run_checks)"
+        printf '\033[H\033[2J%s   (saintctl why --watch, every 3 s, Ctrl+C to stop)\n\n%s\n' "$(date +%T)" "$out"
+        sleep 3
+    done
+fi
+run_checks

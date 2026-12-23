@@ -1,0 +1,77 @@
+#!/bin/bash
+# summary: RGB lights in the theme's colors (keyboard, mouse, RAM, fans) through OpenRGB, following Cathedral light
+#
+# saintctl rgb               is OpenRGB there, is it on, the color now
+# saintctl rgb install       get OpenRGB (Flathub) and its device rules, then follow the theme (asks for your password)
+# saintctl rgb on | off      follow the theme, or leave the lights alone
+# saintctl rgb apply         the theme's color now
+# saintctl rgb devices       what OpenRGB finds
+# saintctl rgb uninstall     remove the device rules (the OpenRGB app stays; flatpak uninstall org.openrgb.OpenRGB)
+#
+# Every theme change sets the lights to the theme's accent: gold for Stained Glass by day, rose at dawn, amber at
+# dusk, moonlight blue at night. Sanctuary holds them still. What lights up depends on OpenRGB's device support:
+# most desktop RGB (RAM, motherboards, GPUs, Corsair, Razer, Logitech, SteelSeries) and some laptop keyboards.
+# OpenRGB 1.0 or newer.
+set -uo pipefail
+. /usr/libexec/saintos/lib.sh
+CONF="${XDG_CONFIG_HOME:-$HOME/.config}/saintos"
+COLORS="${CONF}/rgb-colors"   # written by saintctl theme
+ON="${CONF}/rgb-on"
+APP=org.openrgb.OpenRGB
+HELPER=/usr/libexec/saintos/saintctl-helper
+
+orgb() {
+    if command -v openrgb >/dev/null 2>&1; then timeout 60 openrgb "$@"
+    elif flatpak info "$APP" >/dev/null 2>&1; then timeout 60 flatpak run "$APP" "$@"
+    else return 127; fi
+}
+have() { command -v openrgb >/dev/null 2>&1 || flatpak info "$APP" >/dev/null 2>&1; }
+color() { sed -n "s/^$1=//p" "$COLORS" 2>/dev/null | head -n 1; }
+as_root() { if [ "$(id -u)" = 0 ]; then "$HELPER" "$@"; else pkexec "$HELPER" "$@"; fi; }
+
+apply() {
+    local c
+    have || return 0
+    c="$(color ACCENT)"
+    [ -n "$c" ] || die "no theme colors yet: saintctl theme apply"
+    # The command line talks to a running OpenRGB if there is one, otherwise finds the devices itself (seconds).
+    orgb --mode static --color "$c" >/dev/null 2>&1 || orgb --mode direct --color "$c" >/dev/null 2>&1
+}
+
+case "${1:-status}" in
+    status)
+        if command -v openrgb >/dev/null 2>&1; then echo "OpenRGB: $(command -v openrgb)"
+        elif flatpak info "$APP" >/dev/null 2>&1; then echo "OpenRGB: Flatpak $(flatpak info "$APP" 2>/dev/null | sed -n 's/^ *Version: //p')"
+        else echo "OpenRGB: not installed (saintctl rgb install)"; fi
+        echo "device rules: $( [ -f /etc/udev/rules.d/60-openrgb.rules ] && echo installed || echo missing)"
+        echo "follow the theme: $( [ -f "$ON" ] && echo on || echo off)"
+        c="$(color ACCENT)"; echo "theme color: ${c:-unknown}"
+        ;;
+    install)
+        if ! have; then
+            command -v flatpak >/dev/null 2>&1 || die "Flatpak is missing"
+            echo "Installing OpenRGB from Flathub ..."
+            flatpak install -y --user flathub "$APP" || die "couldn't install OpenRGB from Flathub"
+        fi
+        rules="$(mktemp)"
+        orgb --print-udev-rules > "$rules" 2>/dev/null
+        if ! grep -q 'TAG+="uaccess"' "$rules"; then
+            rm -f "$rules"; die "this OpenRGB can't print its device rules (it needs 1.0 or newer)"
+        fi
+        echo "Installing OpenRGB's device rules (checked: no line in them runs a program) ..."
+        as_root rgb-rules < "$rules" || { rm -f "$rules"; die "the device rules weren't installed"; }
+        rm -f "$rules"
+        mkdir -p "$CONF"; touch "$ON"
+        saintctl theme apply --no-reload >/dev/null 2>&1   # writes the colors
+        apply
+        echo "Done. Your lights follow the theme now. Some devices only show up after a reboot."
+        echo "Found:"; orgb --list-devices 2>/dev/null | grep -E '^[0-9]+:' || echo "  nothing yet (reboot, then: saintctl rgb devices)"
+        ;;
+    on) mkdir -p "$CONF"; touch "$ON"; apply; echo "RGB follows the theme." ;;
+    off) rm -f "$ON"; echo "RGB left alone (it keeps its last color)." ;;
+    apply) apply ;;
+    devices) have || die "OpenRGB isn't installed (saintctl rgb install)"; orgb --list-devices ;;
+    uninstall) rm -f "$ON"; as_root rgb-rules-remove; echo "Device rules removed. The app: flatpak uninstall $APP" ;;
+    -h|--help|help) sed -n '3,/^set /p' "$0" | sed '$d; s/^# \{0,1\}//' ;;
+    *) die "saintctl rgb [install|on|off|apply|devices|uninstall]" ;;
+esac

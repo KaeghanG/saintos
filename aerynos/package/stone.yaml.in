@@ -23,6 +23,10 @@ rundeps     :
     - binary(awk)
     - binary(notify-send)
     - binary(swaybg)
+    - binary(chrt)
+    - binary(ionice)
+    - binary(renice)
+    - tzdata
 install     : |
     # The source is saintos-desktop-VERSION/usr/...; boulder may or may not strip the top folder.
     src="$(find . -maxdepth 2 -type d -name usr | head -n 1)"
@@ -31,7 +35,11 @@ install     : |
     cp -a "$src"/. %(installroot)/usr/
     # Windows checkouts lose execute bits.
     find %(installroot)/usr/bin -maxdepth 1 -type f -exec chmod 0755 {} +
-    chmod 0755 %(installroot)/usr/libexec/saintos/saintctl-helper %(installroot)/usr/libexec/saintos/update-check %(installroot)/usr/libexec/saintos/session-setup
+    chmod 0755 %(installroot)/usr/libexec/saintos/saintctl-helper %(installroot)/usr/libexec/saintos/update-check %(installroot)/usr/libexec/saintos/session-setup %(installroot)/usr/libexec/saintos/niri-session %(installroot)/usr/libexec/saintos/lock-frame %(installroot)/usr/libexec/saintos/lock-info \
+        %(installroot)/usr/libexec/saintos/couch-config %(installroot)/usr/libexec/saintos/couch-shell \
+        %(installroot)/usr/libexec/saintos/firewall-load %(installroot)/usr/libexec/saintos/firewall-helper \
+        %(installroot)/usr/libexec/saintos/power-change %(installroot)/usr/libexec/saintos/battery-limit-apply \
+        %(installroot)/usr/libexec/saintos/replay-run %(installroot)/usr/libexec/saintos/replay-saved %(installroot)/usr/libexec/saintos/io-bench.py
     chmod 0755 %(installroot)/usr/lib/systemd/user-environment-generators/*
     chmod 0755 %(installroot)/usr/libexec/saintos/cmd/*
     find %(installroot)/usr/share -type f -exec chmod 0644 {} +

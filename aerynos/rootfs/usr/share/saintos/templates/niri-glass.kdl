@@ -1,0 +1,145 @@
+// Stained-glass window animations (saintctl theme glass on|off): a new window gathers out of panes of glass in
+// the theme's colors, from its heart outward; a closing one flares into glass pane by pane and sinks away.
+// Niri's custom shaders; if one fails to compile, Niri logs a warning and uses its own animation.
+// To use your own window-open or window-close, set it in config.kdl after its include lines.
+animations {
+    window-open {
+        duration-ms 380
+        curve "linear"
+        custom-shader r#"
+            // The pane under a point (logical pixels): xy names the pane, z is how far the point is from the lead around it.
+            float sg_hash(vec2 p) {
+                return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+            }
+            vec2 sg_hash2(vec2 p) {
+                return fract(sin(vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)))) * 43758.5453);
+            }
+            vec3 sg_pane(vec2 px, float cell) {
+                vec2 g = floor(px / cell);
+                vec2 f = px / cell - g;
+                float d1 = 9.0;
+                float d2 = 9.0;
+                vec2 best = g;
+                for (int j = -1; j <= 1; j++) {
+                    for (int i = -1; i <= 1; i++) {
+                        vec2 o = vec2(float(i), float(j));
+                        vec2 r = o + 0.15 + 0.7 * sg_hash2(g + o) - f;
+                        float d = dot(r, r);
+                        if (d < d1) {
+                            d2 = d1;
+                            d1 = d;
+                            best = g + o;
+                        } else if (d < d2) {
+                            d2 = d;
+                        }
+                    }
+                }
+                return vec3(best, sqrt(d2) - sqrt(d1));
+            }
+            // The theme's glass: mostly ruby and sapphire, some gold, a little violet and green.
+            vec3 sg_glass(float h) {
+                if (h < 0.30) return @SECOND_GL@;
+                if (h < 0.56) return @C4_GL@;
+                if (h < 0.74) return @ACCENT_GL@;
+                if (h < 0.88) return @C5_GL@;
+                return @C2_GL@;
+            }
+            // The window itself; nothing outside its picture.
+            vec4 sg_window(vec3 coords_geo) {
+                vec3 t = niri_geo_to_tex * coords_geo;
+                if (t.x < 0.0 || t.x > 1.0 || t.y < 0.0 || t.y > 1.0) return vec4(0.0);
+                return texture2D(niri_tex, t.st);
+            }
+            // Lay a color over another (premultiplied alpha).
+            vec4 sg_over(vec3 rgb, float a, vec4 under) {
+                return vec4(rgb * a + under.rgb * (1.0 - a), a + under.a * (1.0 - a));
+            }
+            vec4 open_color(vec3 coords_geo, vec3 size_geo) {
+                float p = niri_clamped_progress;
+                float s = 0.96 + 0.04 * p;                                   // settles from 96% to full size
+                vec3 c = vec3((coords_geo.xy - 0.5) / s + 0.5, 1.0);
+                vec4 win = sg_window(c);
+                if (win.a <= 0.0) return vec4(0.0);
+                float cell = clamp(min(size_geo.x, size_geo.y) / 5.0, 48.0, 130.0);
+                vec3 pane = sg_pane(c.xy * size_geo.xy, cell);
+                float h = sg_hash(pane.xy + niri_random_seed * 17.0);
+                float from_heart = length(c.xy - 0.5) * 1.41;                // 0 in the middle, 1 in the corners
+                float start = 0.42 * (0.55 * h + 0.45 * from_heart);
+                float clear = smoothstep(start, start + 0.38, p);            // this pane turns from glass into the window
+                float shown = smoothstep(0.0, 0.18, p);                      // the glass gathers first
+                float glint = exp(-pow((c.x + c.y) * 0.5 - (p * 1.5 - 0.25), 2.0) / 0.012);
+                vec4 col = sg_over(sg_glass(h) * (0.75 + 0.6 * glint), shown * (1.0 - clear) * 0.92 * win.a, win * clear);
+                float lead = (1.0 - smoothstep(0.04, 0.085, pane.z)) * shown * (1.0 - smoothstep(0.72, 1.0, p)) * win.a;
+                return sg_over(@BG_GL@ * 0.6, lead, col);
+            }
+        "#
+    }
+    window-close {
+        duration-ms 320
+        curve "linear"
+        custom-shader r#"
+            // The pane under a point (logical pixels): xy names the pane, z is how far the point is from the lead around it.
+            float sg_hash(vec2 p) {
+                return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+            }
+            vec2 sg_hash2(vec2 p) {
+                return fract(sin(vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)))) * 43758.5453);
+            }
+            vec3 sg_pane(vec2 px, float cell) {
+                vec2 g = floor(px / cell);
+                vec2 f = px / cell - g;
+                float d1 = 9.0;
+                float d2 = 9.0;
+                vec2 best = g;
+                for (int j = -1; j <= 1; j++) {
+                    for (int i = -1; i <= 1; i++) {
+                        vec2 o = vec2(float(i), float(j));
+                        vec2 r = o + 0.15 + 0.7 * sg_hash2(g + o) - f;
+                        float d = dot(r, r);
+                        if (d < d1) {
+                            d2 = d1;
+                            d1 = d;
+                            best = g + o;
+                        } else if (d < d2) {
+                            d2 = d;
+                        }
+                    }
+                }
+                return vec3(best, sqrt(d2) - sqrt(d1));
+            }
+            // The theme's glass: mostly ruby and sapphire, some gold, a little violet and green.
+            vec3 sg_glass(float h) {
+                if (h < 0.30) return @SECOND_GL@;
+                if (h < 0.56) return @C4_GL@;
+                if (h < 0.74) return @ACCENT_GL@;
+                if (h < 0.88) return @C5_GL@;
+                return @C2_GL@;
+            }
+            // The window itself; nothing outside its picture.
+            vec4 sg_window(vec3 coords_geo) {
+                vec3 t = niri_geo_to_tex * coords_geo;
+                if (t.x < 0.0 || t.x > 1.0 || t.y < 0.0 || t.y > 1.0) return vec4(0.0);
+                return texture2D(niri_tex, t.st);
+            }
+            // Lay a color over another (premultiplied alpha).
+            vec4 sg_over(vec3 rgb, float a, vec4 under) {
+                return vec4(rgb * a + under.rgb * (1.0 - a), a + under.a * (1.0 - a));
+            }
+            vec4 close_color(vec3 coords_geo, vec3 size_geo) {
+                float p = niri_clamped_progress;
+                vec3 c = vec3(coords_geo.x, coords_geo.y - 0.05 * p * p, 1.0);   // the panes sink a little as they go
+                vec4 win = sg_window(c);
+                if (win.a <= 0.0) return vec4(0.0);
+                float cell = clamp(min(size_geo.x, size_geo.y) / 5.0, 48.0, 130.0);
+                vec3 pane = sg_pane(c.xy * size_geo.xy, cell);
+                float h = sg_hash(pane.xy + niri_random_seed * 17.0);
+                float start = 0.5 * h;
+                float gone = smoothstep(start, start + 0.35, p);
+                float flare = sin(3.14159 * gone);                            // each pane flares into glass on its way out
+                vec4 col = sg_over(sg_glass(h) * (0.7 + 0.5 * flare), flare * 0.8 * win.a, win * (1.0 - gone));
+                float lead = (1.0 - smoothstep(0.04, 0.085, pane.z)) * smoothstep(0.0, 0.15, p) * (1.0 - smoothstep(0.55, 0.9, p)) * win.a;
+                return sg_over(@BG_GL@ * 0.6, lead, col);
+            }
+        "#
+    }
+}

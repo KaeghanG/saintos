@@ -1,0 +1,8 @@
+#!/bin/sh
+# SaintOS shader warm-up, NVIDIA part: the driver deletes compiled shaders once its cache passes about 1 GB, so
+# games compile them again and stutter. Raise the limit to 10 GB and skip the cleanup. Users report this only works
+# set for the whole session (Steam compiles the shaders), not in a game's launch options. Off: saintctl shaders off.
+[ -d /sys/module/nvidia ] || exit 0
+[ -e "${XDG_CONFIG_HOME:-$HOME/.config}/saintos/shaders-off" ] && exit 0
+echo "__GL_SHADER_DISK_CACHE_SIZE=10737418240"
+echo "__GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1"

@@ -1,0 +1,4 @@
+# Packages SaintOS builds itself (sudo ./package/build-recipe.sh NAME) that go into the image.
+# build-iso.sh adds each one whose build is in the local repository and warns about the rest.
+# (linux-saintos and its NVIDIA modules are built too, but stay opt-in: saintctl kernel install saintos.)
+gjallarhorn

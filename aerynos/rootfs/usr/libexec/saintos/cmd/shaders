@@ -1,0 +1,141 @@
+#!/bin/bash
+# summary: Shader warm-up: Steam compiles game shaders on every core in spare time, and NVIDIA keeps them
+#
+# saintctl shaders                  what's set up, and the biggest shader caches
+# saintctl shaders on | off         warm-up on (the default) or off
+# saintctl shaders night on | off   at 03:30 on AC power, start Steam if it's closed, so it updates your games and
+#                                   compiles their shaders overnight (the PC has to stay awake; off by default)
+#
+# Steam downloads each game's list of shaders (Fossilize) and compiles them in the background before you play, on
+# one thread by default. SaintOS sets unShaderBackgroundProcessingThreads in Steam's steam_dev.cfg to your thread
+# count (at most one per 2 GB of RAM) and runs those workers at idle priority (SCHED_IDLE, idle I/O): they only get
+# time nothing else wants, so they never slow a game or your work. Steam reads it when it starts.
+# NVIDIA: the driver deletes compiled shaders once its cache passes about 1 GB, so they compile again in the game.
+# SaintOS raises the limit to 10 GB and turns that cleanup off for the whole session (per-game launch options
+# don't work for this), from the next login. Steam's own switch is Settings > Downloads > Shader Pre-Caching.
+set -uo pipefail
+. /usr/libexec/saintos/lib.sh
+STATE="${XDG_STATE_HOME:-$HOME/.local/state}/saintos"
+CONF="${XDG_CONFIG_HOME:-$HOME/.config}/saintos"
+OFF="${CONF}/shaders-off"
+MARK="${STATE}/shaders-steam-dev"   # SaintOS wrote the steam_dev.cfg line (yours is left alone)
+KEY=unShaderBackgroundProcessingThreads
+TIMER=saintos-shaders-night.timer
+
+steam_root() {
+    local d
+    for d in "$HOME/.local/share/Steam" "$HOME/.steam/steam" "$HOME/.var/app/com.valvesoftware.Steam/data/Steam" \
+             "$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam"; do
+        if [ -f "$d/steam.sh" ] || [ -d "$d/steamapps" ]; then readlink -f "$d"; return 0; fi
+    done
+    return 1
+}
+on_ac() {
+    local s mains=0
+    for s in /sys/class/power_supply/*; do
+        [ "$(cat "$s/type" 2>/dev/null)" = Mains ] || continue
+        mains=1
+        [ "$(cat "$s/online" 2>/dev/null)" = 1 ] && return 0
+    done
+    [ "$mains" = 0 ]   # a desktop has no Mains entry at all
+}
+want_threads() {
+    local n mem
+    n="$(nproc)"; mem="$(awk '/^MemTotal/ { print int($2 / 1048576) }' /proc/meminfo)"
+    [ $(( mem / 2 )) -lt "$n" ] && n=$(( mem / 2 ))
+    [ "$n" -lt 1 ] && n=1
+    echo "$n"
+}
+apply_threads() {
+    local root cfg
+    root="$(steam_root)" || return 0          # Steam not set up yet: try again next time
+    cfg="${root}/steam_dev.cfg"
+    if [ -f "$cfg" ] && grep -q "^${KEY}[[:space:]]" "$cfg" && [ ! -f "$MARK" ]; then return 0; fi   # your own setting
+    touch "$cfg" && sed -i "/^${KEY}[[:space:]]/d" "$cfg" && echo "${KEY} $(want_threads)" >> "$cfg"
+    mkdir -p "$STATE"; want_threads > "$MARK"
+}
+remove_threads() {
+    local root
+    [ -f "$MARK" ] || return 0
+    root="$(steam_root)" && sed -i "/^${KEY}[[:space:]]/d" "${root}/steam_dev.cfg" 2>/dev/null
+    rm -f "$MARK"
+}
+idle_workers() {   # Steam's shader workers (fossilize_replay) to idle CPU and I/O priority, every thread
+    local pid
+    for pid in $(pgrep -f '/fossilize_replay( |$)'); do
+        chrt -a -i -p 0 "$pid" >/dev/null 2>&1
+        ionice -c 3 -p "$pid" >/dev/null 2>&1
+        renice -n 19 -p "$pid" >/dev/null 2>&1
+    done
+}
+libraries() {   # every Steam library folder
+    local root; root="$(steam_root)" || return 0
+    echo "$root"
+    sed -n 's/^[[:space:]]*"path"[[:space:]]*"\(.*\)"[[:space:]]*$/\1/p' "${root}/steamapps/libraryfolders.vdf" 2>/dev/null
+}
+
+case "${1:-status}" in
+    status)
+        if [ -e "$OFF" ]; then echo "shader warm-up: off (saintctl shaders on)"; else echo "shader warm-up: on"; fi
+        if root="$(steam_root)"; then
+            echo "Steam:         ${root}"
+            t="$(sed -n "s/^${KEY}[[:space:]]*//p" "${root}/steam_dev.cfg" 2>/dev/null | tail -n 1)"
+            [ -n "$t" ] || t="1 (Steam's default)"
+            echo "shader threads: ${t}$( [ -f "$MARK" ] && echo " (set by SaintOS; Steam reads it when it starts)")"
+        else
+            echo "Steam:         not set up yet (start Steam once)"
+        fi
+        n="$(pgrep -fc '/fossilize_replay( |$)')"
+        echo "compiling now: ${n:-0} shader worker(s)$( [ "${n:-0}" -gt 0 ] && echo ", priority: $(chrt -p "$(pgrep -f '/fossilize_replay( |$)' | head -n 1)" 2>/dev/null | sed -n 's/.*scheduling policy: //p' | head -n 1)")"
+        if [ -d /sys/module/nvidia ]; then
+            v="$(systemctl --user show-environment 2>/dev/null | grep -E '^__GL_SHADER_DISK_CACHE_(SIZE|SKIP_CLEANUP)=' | tr '\n' ' ')"
+            echo "NVIDIA cache:  ${v:-driver defaults (about 1 GB, cleaned up); log out and back in}"
+        fi
+        echo "overnight:     $(systemctl --user is-enabled "$TIMER" 2>/dev/null | grep -qx enabled && echo "on, 03:30 on AC power" || echo "off (saintctl shaders night on)")"
+        echo
+        echo "Biggest shader caches:"
+        libraries | while read -r lib; do
+            [ -d "${lib}/steamapps/shadercache" ] || continue
+            for d in "${lib}"/steamapps/shadercache/*/; do
+                [ -d "$d" ] || continue
+                id="$(basename "$d")"
+                name="$(sed -n 's/^[[:space:]]*"name"[[:space:]]*"\(.*\)"/\1/p' "${lib}/steamapps/appmanifest_${id}.acf" 2>/dev/null | head -n 1)"
+                printf '%s\t%s\n' "$(du -sm "$d" 2>/dev/null | cut -f1)" "${name:-app ${id}}"
+            done
+        done | sort -rn | head -n 12 | awk -F'\t' '{ printf "  %6s MB  %s\n", $1, $2 }'
+        ;;
+    on)
+        rm -f "$OFF"; apply_threads
+        echo "Shader warm-up on. Restart Steam for the thread count; the NVIDIA part starts at your next login." ;;
+    off)
+        mkdir -p "$CONF"; touch "$OFF"; remove_threads
+        echo "Shader warm-up off. Restart Steam for the thread count; the NVIDIA part stops at your next login." ;;
+    night)
+        case "${2:-}" in
+            on)  systemctl --user enable --now "$TIMER" >/dev/null 2>&1 && echo "Overnight on: at 03:30, on AC power, Steam starts if it's closed. The PC has to stay awake." ;;
+            off) systemctl --user disable --now "$TIMER" >/dev/null 2>&1; echo "Overnight off." ;;
+            *)   die "saintctl shaders night on | off" ;;
+        esac ;;
+    watch)   # saintos-shaders.service: keep Steam's shader workers at idle priority
+        i=0
+        while :; do
+            if [ -f "${XDG_RUNTIME_DIR:-/tmp}/saintos/sanctuary" ]; then
+                pkill -STOP -u "$(id -u)" -f '/fossilize_replay( |$)' 2>/dev/null   # Sanctuary: wait (new ones too)
+            elif [ ! -e "$OFF" ]; then
+                [ $(( i % 60 )) = 0 ] && apply_threads   # every 10 minutes: catches Steam set up after login
+                idle_workers
+            fi
+            i=$(( i + 1 )); sleep 10
+        done ;;
+    night-run)   # saintos-shaders-night.timer
+        [ -e "$OFF" ] && exit 0
+        on_ac || exit 0
+        pgrep -x steam >/dev/null && exit 0
+        command -v steam >/dev/null 2>&1 || exit 0
+        apply_threads
+        # Through Niri, so Steam runs as a normal app of the session, not inside this timer's service.
+        niri msg action spawn -- steam -silent ;;
+    -h|--help|help)
+        sed -n '3,/^set /p' "$0" | sed '$d; s/^# \{0,1\}//' ;;
+    *) die "unknown: $1 (try saintctl shaders --help)" ;;
+esac

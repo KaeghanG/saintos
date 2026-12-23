@@ -68,6 +68,13 @@ stones=("${STAGE}"/out/saintos-desktop-*.stone)
 [ ${#stones[@]} -gt 0 ] || die "boulder made no package (see the output above)"
 rm -f "${REPO}"/*.stone "${REPO}"/stone.index
 cp "${stones[@]}" "${REPO}/"
+# SaintOS's own builds of aerynOS packages (package/build-recipe.sh), such as niri with explicit sync.
+EXTRA="${SAINTOS_EXTRA_STONES:-/var/cache/saintos/extra-stones}"
+extra=("${EXTRA}"/*.stone)
+if [ ${#extra[@]} -gt 0 ]; then
+    echo ">>> Adding ${#extra[@]} SaintOS package build(s) from ${EXTRA}: $(cd "${EXTRA}" && echo *.stone)"
+    cp "${extra[@]}" "${REPO}/"
+fi
 moss index -i "${REPO}"
 ls -l "${REPO}"
 echo ">>> Package ready in ${REPO}"

@@ -1,0 +1,47 @@
+#!/bin/bash
+# Write couch mode's Niri config for this login and print its path: SaintOS's couch config
+# (/usr/share/saintos/couch/niri.kdl), plus your input settings and monitors from the desktop config, plus your own
+# couch additions (~/.config/saintos/couch.kdl). If a part makes it invalid, that part is left out.
+set -uo pipefail
+base=/usr/share/saintos/couch/niri.kdl
+niri_dir="${XDG_CONFIG_HOME:-$HOME/.config}/niri"
+mine="${XDG_CONFIG_HOME:-$HOME/.config}/saintos/couch.kdl"
+dir="${XDG_RUNTIME_DIR:-/tmp}/saintos"
+out="${dir}/couch.kdl"
+mkdir -p "$dir"
+
+# Top-level input { ... } block of the desktop config: keyboard layout, touchpad, mouse.
+input_block() {
+    [ -r "${niri_dir}/config.kdl" ] || return 0
+    awk '
+        !in_b && /^input[ \t]*\{/ { in_b = 1; depth = 0 }
+        in_b {
+            line = $0; sub(/\/\/.*/, "", line)
+            print
+            depth += gsub(/\{/, "{", line) - gsub(/\}/, "}", line)
+            if (depth <= 0) exit
+        }' "${niri_dir}/config.kdl"
+}
+
+valid() { niri validate -c "$1" >/dev/null 2>&1; }
+
+build() {   # build <with input?> <with monitors?> <with yours?>
+    {
+        cat "$base"
+        if [ "$1" = 1 ]; then echo; echo "// Your input settings, from ${niri_dir}/config.kdl"; input_block; fi
+        if [ "$2" = 1 ] && [ -r "${niri_dir}/saintos-outputs.kdl" ]; then echo; echo "include \"${niri_dir}/saintos-outputs.kdl\""; fi
+        if [ "$3" = 1 ] && [ -r "$mine" ]; then echo; echo "include \"${mine}\""; fi
+    } > "${out}.new"
+}
+
+for parts in "1 1 1" "1 1 0" "0 1 0" "0 0 0"; do
+    # shellcheck disable=SC2086
+    build $parts
+    if valid "${out}.new"; then
+        mv -f "${out}.new" "$out"
+        [ "$parts" = "1 1 1" ] || echo "couch-config: left out a part that made the config invalid (parts used: $parts)" >&2
+        echo "$out"; exit 0
+    fi
+done
+rm -f "${out}.new"
+exit 1

@@ -1,0 +1,17 @@
+#!/bin/bash
+# saintos-replay.service: gpu-screen-recorder in replay mode (saintctl replay). The screen comes through the desktop
+# portal (no root needed; Niri asks which screen), sound from the default output, encoded on the GPU. Options that
+# only some versions have are passed only when this version's --help lists them.
+set -uo pipefail
+secs="$(cat "$HOME/.config/saintos/replay-seconds" 2>/dev/null || echo 60)"
+[[ "$secs" =~ ^[0-9]+$ ]] && [ "$secs" -ge 10 ] && [ "$secs" -le 300 ] || secs=60
+out="$(xdg-user-dir VIDEOS 2>/dev/null || echo "$HOME/Videos")/Replays"
+state="${XDG_STATE_HOME:-$HOME/.local/state}/saintos"
+mkdir -p "$out" "$state"
+help="$(gpu-screen-recorder --help 2>&1 || true)"
+has() { grep -q -- "$1" <<< "$help"; }
+args=(-w portal -f 60 -c mp4 -a default_output -r "$secs" -sc /usr/libexec/saintos/replay-saved -o "$out")
+has '-restore-portal-session' && args+=(-restore-portal-session yes)   # ask for the screen once, not at every login
+has '-portal-session-token-filepath' && args+=(-portal-session-token-filepath "$state/replay-portal-token")
+has '-cursor' && args+=(-cursor yes)
+exec gpu-screen-recorder "${args[@]}"

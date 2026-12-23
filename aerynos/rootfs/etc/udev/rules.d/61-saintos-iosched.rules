@@ -1,10 +1,17 @@
-# SaintOS: BFQ for spinning disks and USB sticks that report as rotational.
-# BFQ keeps the desktop and games responsive while a big copy runs. NVMe (none) and SATA SSDs
-# (mq-deadline) keep the kernel defaults, which are already the fast choice for them.
-# Runs after openSUSE's 60-io-scheduler.rules.
+# SaintOS disk schedulers.
+# NVMe: Kyber. With nothing else running, "none" is just as fast; but when a game streams assets while Steam
+# downloads, an update installs or a build writes, Kyber keeps the game's reads short (it throttles writes to
+# hold read latency near its 2 ms target). Pick another with `saintctl io scheduler NAME`, or let
+# `saintctl io tune` measure them on your drive; the choice is kept in /etc/saintos/iosched.conf.
+# Spinning disks and USB sticks that report as rotational: BFQ, which keeps the desktop responsive during big copies.
+# SATA SSDs keep the kernel default (mq-deadline).
 SUBSYSTEM!="block", GOTO="saintos_iosched_end"
 ACTION!="add|change", GOTO="saintos_iosched_end"
 ENV{DEVTYPE}!="disk", GOTO="saintos_iosched_end"
 TEST!="%S%p/queue/scheduler", GOTO="saintos_iosched_end"
 KERNEL=="sd[a-z]*", ATTR{queue/rotational}=="1", ATTR{queue/scheduler}="bfq"
+KERNEL!="nvme[0-9]*n[0-9]*", GOTO="saintos_iosched_end"
+ENV{SAINTOS_NVME_SCHED}="kyber"
+IMPORT{file}="/etc/saintos/iosched.conf"
+ENV{SAINTOS_NVME_SCHED}=="none|kyber|mq-deadline|bfq", ATTR{queue/scheduler}="$env{SAINTOS_NVME_SCHED}"
 LABEL="saintos_iosched_end"

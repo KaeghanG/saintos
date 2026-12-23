@@ -6,6 +6,9 @@
 # saintctl audio crackle-fix on|off steadier sound for Windows games in Proton/Wine (a bigger audio buffer for
 #                                   those games only, about 21 ms). Use it if a game's sound crackles or pops.
 # saintctl audio effects            open EasyEffects: equalizer, bass boost, noise removal for your mic, presets
+# saintctl audio headset-hq on|off  Bluetooth headphones stay in music quality when a game or Discord opens a mic
+#                                   (normally they drop to muffled call audio). Use a separate mic, or switch the
+#                                   headset to its call profile yourself to talk through it.
 #
 # Low-latency audio tweaks for everything are left out on purpose: no measurement shows they help games, and
 # they cause crackling.
@@ -13,6 +16,7 @@ set -uo pipefail
 . /usr/libexec/saintos/lib.sh
 
 FIX="${XDG_CONFIG_HOME:-$HOME/.config}/pipewire/pipewire-pulse.conf.d/90-saintos-wine-crackle.conf"
+BTHQ="${XDG_CONFIG_HOME:-$HOME/.config}/wireplumber/wireplumber.conf.d/51-saintos-bt-hq.conf"
 
 restart_pulse() { systemctl --user restart pipewire-pulse.service 2>/dev/null || true; }
 
@@ -65,6 +69,17 @@ EOF
             *) die "use: saintctl audio crackle-fix on|off" ;;
         esac
         ;;
+    headset-hq)
+        case "${2:-}" in
+            on) mkdir -p "$(dirname "$BTHQ")"
+                printf '%s\n' '# saintctl audio headset-hq: apps opening a mic no longer switch Bluetooth headsets to call mode' \
+                    'wireplumber.settings = {' '  bluetooth.autoswitch-to-headset-profile = false' '}' > "$BTHQ"
+                systemctl --user restart wireplumber.service 2>/dev/null || true
+                echo "Bluetooth headphones stay in music quality now." ;;
+            off) rm -f "$BTHQ"; systemctl --user restart wireplumber.service 2>/dev/null || true
+                 echo "Bluetooth headsets switch to call mode when an app opens the mic again." ;;
+            *) die "saintctl audio headset-hq on|off" ;;
+        esac ;;
     effects)
         command -v easyeffects >/dev/null 2>&1 || die "EasyEffects isn't installed"
         setsid -f easyeffects >/dev/null 2>&1

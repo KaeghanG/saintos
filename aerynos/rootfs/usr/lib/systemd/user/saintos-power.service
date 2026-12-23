@@ -1,0 +1,6 @@
+[Unit]
+Description=SaintOS: Battery mode when unplugged, the mode from before when plugged in (saintctl battery)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/saintctl battery apply

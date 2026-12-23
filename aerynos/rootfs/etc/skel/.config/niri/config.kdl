@@ -421,6 +421,10 @@ binds {
     Mod+N hotkey-overlay-title="Notifications" { spawn "swaync-client" "--toggle-panel" "--skip-wait"; }
     Mod+Ctrl+N hotkey-overlay-title="Night Light On/Off" { spawn "saintctl" "nightlight" "toggle"; }
     Mod+G hotkey-overlay-title="Open Steam" { spawn "steam"; }
+    Mod+Shift+G hotkey-overlay-title="Open Gjallarhorn: all your games" { spawn "gjallarhorn"; }
+    Mod+Ctrl+G hotkey-overlay-title="Couch mode: Gjallarhorn full screen, for a controller" { spawn "saintctl" "session" "switch" "couch"; }
+    Mod+Shift+S hotkey-overlay-title="Sanctuary: quiet and bare for ranked games and streams" { spawn "saintctl" "sanctuary" "toggle"; }
+    Mod+Alt+R hotkey-overlay-title="Instant replay: save the last minute (saintctl replay on)" { spawn "saintctl" "replay" "save"; }
     Mod+P hotkey-overlay-title="SaintOS menu: modes, theme, tweaks, updates" { spawn "saintctl" "menu"; }
 
     // Use spawn-sh to run a shell command. Do this if you need pipes, multiple commands, etc.

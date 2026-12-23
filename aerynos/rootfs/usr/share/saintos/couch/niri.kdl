@@ -1,0 +1,84 @@
+// SaintOS couch mode: Niri with no bar and every window full size, Gjallarhorn's couch mode as the shell.
+// Don't edit this file: put your own couch settings in ~/.config/saintos/couch.kdl. At login, couch-config adds
+// your input settings and monitors from the desktop config (~/.config/niri/) and then that file.
+// Back to the desktop: Gjallarhorn's menu > Switch to desktop, or Super+Ctrl+G.
+
+hotkey-overlay {
+    skip-at-startup
+}
+prefer-no-csd
+screenshot-path "~/Pictures/Screenshots/Screenshot from %Y-%m-%d %H-%M-%S.png"
+
+cursor {
+    hide-after-inactive-ms 1500
+}
+
+layout {
+    gaps 0
+    center-focused-column "always"
+    default-column-width { proportion 1.0; }
+    focus-ring {
+        off
+    }
+    border {
+        off
+    }
+    background-color "#05070f"
+}
+
+spawn-at-startup "/usr/libexec/saintos/session-setup"   // per-machine fixes (VM graphics)
+spawn-at-startup "saintctl" "lock" "--at-login"         // opens locked if the installer set that up
+spawn-at-startup "saintctl" "vrr" "sync"                // VRR for games on monitors that support it
+spawn-at-startup "saintctl" "nightlight" "start"        // night light, if you switched it on
+spawn-at-startup "/usr/libexec/saintos/couch-shell"     // Gjallarhorn in couch mode, restarted if it closes
+
+// Every window opens at full size: Gjallarhorn, Steam, games.
+window-rule {
+    open-maximized true
+}
+
+// Steam games and gamescope: VRR on monitors set up for it, no rounded corners (direct scanout when fullscreen).
+window-rule {
+    match app-id=r#"^steam_app_\d+$"#
+    match app-id=r#"^gamescope$"#
+    variable-refresh-rate true
+}
+
+// Steam's small windows and SaintOS's dialogs float in the middle instead.
+window-rule {
+    match app-id="steam" title=r#"^(Friends List|Steam Settings|Properties|Screenshot Manager|Add Non-Steam Game|Steam - News)"#
+    match app-id="steam" title=r#"^notificationtoasts"#
+    match app-id=r#"^saintos-(float|installer)$"#
+    match app-id=r#"^org\.pulseaudio\.pavucontrol$"#
+    match app-id=r#"^xdg-desktop-portal-gnome$"#
+    open-maximized false
+    open-floating true
+}
+
+binds {
+    Mod+Shift+Slash { show-hotkey-overlay; }
+    Mod+Ctrl+G hotkey-overlay-title="Back to the desktop" { spawn "saintctl" "session" "switch" "desktop"; }
+    Mod+Shift+G hotkey-overlay-title="Bring back Gjallarhorn" { spawn "gjallarhorn" "gjallarhorn://couch"; }
+    Mod+Return hotkey-overlay-title="Open a Terminal: alacritty" { spawn "alacritty"; }
+    Mod+Q repeat=false { close-window; }
+    Mod+F { fullscreen-window; }
+    Mod+Left  { focus-column-left; }
+    Mod+Right { focus-column-right; }
+    Alt+Tab   { focus-column-right-or-first; }
+    Mod+Shift+P { power-off-monitors; }
+    Mod+Shift+E { quit; }
+
+    XF86AudioRaiseVolume allow-when-locked=true { spawn-sh "wpctl set-volume @DEFAULT_AUDIO_SINK@ 0.1+ -l 1.0"; }
+    XF86AudioLowerVolume allow-when-locked=true { spawn-sh "wpctl set-volume @DEFAULT_AUDIO_SINK@ 0.1-"; }
+    XF86AudioMute        allow-when-locked=true { spawn-sh "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"; }
+    XF86AudioMicMute     allow-when-locked=true { spawn-sh "wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle"; }
+    XF86AudioPlay        allow-when-locked=true { spawn-sh "playerctl play-pause"; }
+    XF86AudioPrev        allow-when-locked=true { spawn-sh "playerctl previous"; }
+    XF86AudioNext        allow-when-locked=true { spawn-sh "playerctl next"; }
+    XF86MonBrightnessUp   allow-when-locked=true { spawn "brightnessctl" "--class=backlight" "set" "+10%"; }
+    XF86MonBrightnessDown allow-when-locked=true { spawn "brightnessctl" "--class=backlight" "set" "10%-"; }
+
+    Print { screenshot; }
+    Ctrl+Print { screenshot-screen; }
+    Alt+Print { screenshot-window; }
+}

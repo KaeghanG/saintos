@@ -9,6 +9,7 @@
 #   switch: `check` exits 0 when on; `on` and `off` are commands.
 #   choice: `current` prints the current value; `set` runs with {value} replaced; options = [[value, label], ...].
 #   conf:   a KEY=1 line in `file` (on) or no line (off). saint-game reads ~/.config/saintos/game.conf this way.
+# Optional `when`: a command; the tweak shows only where it exits 0.
 # Commands run with sh -c as you; anything needing root goes through saintctl, which asks polkit.
 
 [[tweak]]
@@ -17,10 +18,10 @@ kind = "choice"
 group = "Performance"
 title = "Performance mode"
 grade = "A"
-about = "Gaming: performance power profile and the flash CPU scheduler. Battery: power saving and lavd. Balanced: the defaults. GameMode switches to Gaming by itself while a game runs."
+about = "Omega: Gaming plus background services throttled, do not disturb and low-latency Proton for every game. Gaming: performance power profile and the flash CPU scheduler. Battery: power saving and lavd. Balanced: the defaults. GameMode switches to Gaming by itself while a game runs (and keeps Omega)."
 current = "saintctl status | sed -n 's/^Mode: //p'"
 set = "saintctl mode {value}"
-options = [["gaming", "Gaming"], ["balanced", "Balanced"], ["battery", "Battery"]]
+options = [["omega", "Omega"], ["gaming", "Gaming"], ["balanced", "Balanced"], ["battery", "Battery"]]
 
 [[tweak]]
 id = "sched"
@@ -32,6 +33,29 @@ about = "sched_ext schedulers change how the CPU shares time between programs. f
 current = "saintctl status | sed -n 's/^CPU scheduler: //p'"
 set = "if [ {value} = eevdf ]; then saintctl sched off; else saintctl sched {value}; fi"
 options = [["flash", "flash"], ["lavd", "lavd"], ["bpfland", "bpfland"], ["cosmos", "cosmos"], ["eevdf", "Kernel default (EEVDF)"]]
+
+[[tweak]]
+id = "vm-mitigations"
+kind = "switch"
+group = "Performance"
+title = "Skip VM-only CPU mitigations (next boot)"
+grade = "C"
+about = "Skips the Spectre-style protections that only guard virtual machines from each other and the host; the ones that protect your own programs stay on. About zero FPS change measured, no security cost unless you run untrusted VMs. Takes effect after a reboot."
+check = "test -f /etc/kernel/cmdline.d/90-saintos-vm-mitigations.cmdline"
+on = "saintctl omega vm-mitigations on"
+off = "saintctl omega vm-mitigations off"
+
+[[tweak]]
+id = "iosched"
+kind = "choice"
+group = "Performance"
+title = "NVMe disk scheduler"
+grade = "B"
+when = "ls -d /sys/block/nvme*n* >/dev/null 2>&1"
+about = "Kyber keeps a game's reads quick while something else writes to the disk (a Steam download, an update, a build); none is the kernel default and can be a little faster when nothing else runs. saintctl io tune measures them on your drive and keeps the best."
+current = "for q in /sys/block/nvme*n*/queue/scheduler; do sed -n 's/.*\\[\\(.*\\)\\].*/\\1/p' \"$q\"; break; done"
+set = "saintctl io scheduler {value}"
+options = [["kyber", "Kyber (SaintOS default)"], ["none", "None (kernel default)"], ["mq-deadline", "mq-deadline"], ["bfq", "BFQ"]]
 
 [[tweak]]
 id = "vrr"
@@ -91,7 +115,7 @@ kind = "conf"
 group = "Games"
 title = "Low-latency mode (Proton-CachyOS)"
 grade = "C"
-about = "Proton-CachyOS's low-latency DXVK and VKD3D: less input lag for a few FPS. Only does something with Proton-CachyOS (saintctl proton install cachyos)."
+about = "Proton-CachyOS's low-latency DXVK and VKD3D: less input lag for a few FPS. Only does something with Proton-CachyOS (saintctl proton install cachyos). The DX12 part can't do frame generation, so it steps aside in games marked DLSS_FG=1 (saintctl game) or using Smooth Motion."
 file = "~/.config/saintos/game.conf"
 key = "LOWLATENCY"
 
@@ -105,3 +129,118 @@ about = "A bigger audio buffer for Windows games only (about 21 ms), the fix Nob
 check = "test -f \"${XDG_CONFIG_HOME:-$HOME/.config}/pipewire/pipewire-pulse.conf.d/90-saintos-wine-crackle.conf\""
 on = "saintctl audio crackle-fix on"
 off = "saintctl audio crackle-fix off"
+
+[[tweak]]
+id = "headset-hq"
+kind = "switch"
+group = "Sound"
+title = "Bluetooth headphones stay in music quality"
+grade = "B"
+about = "When a game or Discord opens a mic, Bluetooth headsets normally drop to muffled call audio. This keeps them in music quality; talk through a separate mic, or pick the headset's call profile yourself."
+check = "test -f \"${XDG_CONFIG_HOME:-$HOME/.config}/wireplumber/wireplumber.conf.d/51-saintos-bt-hq.conf\""
+on = "saintctl audio headset-hq on"
+off = "saintctl audio headset-hq off"
+
+[[tweak]]
+id = "mouse-raw"
+kind = "switch"
+group = "Games"
+title = "Raw mouse aim (no acceleration)"
+grade = "B"
+about = "The pointer moves exactly as far as the mouse does, however fast you flick it: what shooters expect. Off: quick moves go further, comfier on the desktop. Touchpads keep their own setting."
+check = "saintctl mouse | grep -q '^Mouse: raw'"
+on = "saintctl mouse raw on"
+off = "saintctl mouse raw off"
+
+[[tweak]]
+id = "firewall"
+kind = "switch"
+group = "Safety"
+title = "Firewall"
+grade = "B"
+about = "Drops connections from the network that this PC didn't ask for, so a program that opens a port is only reachable once you allow it. Steam Remote Play and game transfers on your own network stay allowed; saintctl firewall has presets for LocalSend, KDE Connect, Sunshine, SSH and LAN parties. No effect on games or speed."
+check = "systemctl is-active -q saintos-firewall.service"
+on = "saintctl firewall on"
+off = "saintctl firewall off"
+
+[[tweak]]
+id = "wifi-game-lock"
+when = "ls -d /sys/class/net/*/wireless >/dev/null 2>&1"
+kind = "switch"
+group = "Games"
+title = "Wi-Fi: no power saving in games"
+grade = "B"
+about = "While a game runs, Wi-Fi power saving is off: it lets the card doze between beacons, which delays packets by up to ~280 ms (lag spikes). Back on when you quit. Costs a little battery, only during games."
+check = "test ! -e \"$HOME/.config/saintos/wifi-game-lock-off\""
+on = "rm -f \"$HOME/.config/saintos/wifi-game-lock-off\""
+off = "mkdir -p \"$HOME/.config/saintos\" && touch \"$HOME/.config/saintos/wifi-game-lock-off\""
+
+[[tweak]]
+id = "battery-sixty"
+when = "ls -d /sys/class/power_supply/BAT* >/dev/null 2>&1"
+kind = "switch"
+group = "Laptop"
+title = "60 Hz and 60 FPS on battery"
+grade = "B"
+about = "Unplugged, the laptop's own screen runs at 60 Hz and games are capped at 60 FPS (a game's own cap wins). Capping roughly doubles battery play time in demanding games. Plugging in puts the screen back."
+check = "test ! -e \"$HOME/.config/saintos/battery-60-off\""
+on = "saintctl battery sixty on"
+off = "saintctl battery sixty off"
+
+[[tweak]]
+id = "battery-auto"
+when = "ls -d /sys/class/power_supply/BAT* >/dev/null 2>&1"
+kind = "switch"
+group = "Laptop"
+title = "Battery mode when unplugged"
+grade = "B"
+about = "Unplugging switches to Battery mode (power saving, the lavd scheduler); plugging in goes back to the mode you had. A mode you pick yourself while unplugged is kept."
+check = "test ! -e \"$HOME/.config/saintos/battery-auto-off\""
+on = "saintctl battery auto on"
+off = "saintctl battery auto off"
+
+[[tweak]]
+id = "charge-limit"
+when = "ls -d /sys/class/power_supply/BAT* >/dev/null 2>&1"
+kind = "choice"
+group = "Laptop"
+title = "Charge limit"
+grade = "A"
+about = "A lithium battery kept full on the charger ages much faster; stopping at 80% roughly doubles its useful life for a little less runtime. Only on laptops whose firmware offers it to Linux (saintctl battery says)."
+current = "for b in /sys/class/power_supply/BAT*; do cat \"$b/charge_control_end_threshold\" 2>/dev/null && break; done"
+set = "if [ {value} = 100 ]; then saintctl battery limit off; else saintctl battery limit {value}; fi"
+options = [["100", "None (100%)"], ["80", "80%"], ["60", "60% (always plugged in)"]]
+
+[[tweak]]
+id = "replay"
+when = "command -v gpu-screen-recorder >/dev/null"
+kind = "switch"
+group = "Games"
+title = "Instant replay (Super+Alt+R)"
+grade = "B"
+about = "Keeps the last minute of the screen in memory, encoded on the GPU, and saves it to ~/Videos/Replays when you press Super+Alt+R. A few percent of GPU encoder time, next to nothing in FPS; nothing is written until you save."
+check = "systemctl --user is-enabled -q saintos-replay.service"
+on = "saintctl replay on"
+off = "saintctl replay off"
+
+[[tweak]]
+id = "light-fade"
+kind = "switch"
+group = "Display"
+title = "Cathedral light fades"
+grade = "B"
+about = "Changes of light (dawn, morning, day, golden hour, dusk, night) fade in steps over half an hour instead of switching at once."
+check = "! grep -qx 'FADE=off' \"$HOME/.config/saintos/light.conf\" 2>/dev/null"
+on = "saintctl theme light fade on"
+off = "saintctl theme light fade off"
+
+[[tweak]]
+id = "glass"
+kind = "switch"
+group = "Display"
+title = "Stained-glass window animations"
+grade = "B"
+about = "New windows assemble from panes of glass and closing ones break into it. Niri's own animations when off. Costs a fraction of a millisecond per frame, only while a window opens or closes."
+check = "test ! -e \"$HOME/.config/saintos/glass-off\""
+on = "saintctl theme glass on"
+off = "saintctl theme glass off"

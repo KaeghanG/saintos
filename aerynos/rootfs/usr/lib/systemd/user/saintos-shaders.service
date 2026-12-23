@@ -1,0 +1,13 @@
+[Unit]
+Description=SaintOS shader warm-up: Steam's shader workers on every core, at idle priority
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=/usr/bin/saintctl shaders watch
+Restart=on-failure
+RestartSec=30
+Nice=10
+
+[Install]
+WantedBy=graphical-session.target

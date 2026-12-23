@@ -2,7 +2,8 @@
 # summary: Update everything: system packages, Flatpak apps and firmware
 #
 # saintctl update [--yes] [--no-flatpak] [--no-firmware]
-#   1. system packages with moss (a new system state: `saintctl rollback` goes back if something breaks)
+#   1. system packages with moss: a new system state (`saintctl rollback` goes back if something breaks),
+#      whose speed Performance guard checks after the next reboot (saintctl guard)
 #   2. Flatpak apps
 #   3. firmware from LVFS (fwupd): BIOS, SSD, docks, mice... only installed when you say yes
 #   --yes answers yes to moss and Flatpak, not to firmware.
@@ -15,7 +16,7 @@ for arg in "$@"; do
         -y|--yes) YES=1 ;;
         --no-flatpak) FLATPAK=0 ;;
         --no-firmware) FIRMWARE=0 ;;
-        -h|--help|help) sed -n '3,8p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help|help) sed -n '3,9p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) die "unknown option $arg (see: saintctl update --help)" ;;
     esac
 done
@@ -26,6 +27,16 @@ done
 bold() { if [ -t 1 ]; then printf '\n\033[1m==> %s\033[0m\n' "$*"; else printf '\n==> %s\n' "$*"; fi; }
 failed=()
 
+# Performance guard compares each update with a reference measurement; make one now, before anything changes.
+guard_data="${XDG_DATA_HOME:-$HOME/.local/share}/saintos/guard"
+guard_off="${XDG_STATE_HOME:-$HOME/.local/state}/saintos/guard-off"
+if [ "$YES" = 0 ] && [ -t 0 ] && [ -n "${WAYLAND_DISPLAY:-}" ] && [ ! -e "$guard_off" ] \
+    && [ ! -f "$guard_data/baseline/result.json" ]; then
+    bold "Performance guard"
+    read -r -p "Measure this system's speed first, so the guard can tell if the update slows it down? About a minute, on AC power. [Y/n] " ans
+    case "$ans" in [nN]*) echo "Skipped. Later: saintctl guard baseline" ;; *) saintctl guard baseline || true ;; esac
+fi
+
 bold "System packages (moss)"
 before="$(moss state get-active 2>/dev/null || true)"
 moss_args=(sync -u)
@@ -35,6 +46,7 @@ if sudo moss "${moss_args[@]}"; then
     if [ -n "$after" ] && [ "$after" != "$before" ]; then
         echo "New system state #$after (was #$before). If something breaks after a reboot: saintctl rollback"
         NEW_STATE=1
+        saintctl guard mark "$(printf '%s' "$before" | tr -dc 0-9)" "$(printf '%s' "$after" | tr -dc 0-9)" || true
     fi
 else
     failed+=("system packages")

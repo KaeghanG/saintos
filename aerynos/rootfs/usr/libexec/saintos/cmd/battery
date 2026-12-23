@@ -1,0 +1,164 @@
+#!/bin/bash
+# summary: Laptop battery: health, a charge limit so it lasts for years, Battery mode by itself when you unplug
+#
+# saintctl battery                 charge, health, the charge limit, and what happens when you unplug
+# saintctl battery limit 80        stop charging at 80% (50-100), on laptops whose firmware allows it
+# saintctl battery limit off       charge to 100% again
+# saintctl battery auto on|off     unplug: Battery mode; plug in: back to the mode you had (on by default)
+# saintctl battery sixty on|off    unplug: the laptop screen at 60 Hz and games capped at 60 FPS (on by default)
+#
+# A battery kept at 100% on the charger wears out much faster; stopping at 80% roughly doubles its useful life,
+# at the cost of a little runtime (lift the limit before a trip). The limit is kept across reboots.
+# Capping games at 60 instead of letting them run free about doubles battery play time in demanding games, and a
+# 165 Hz panel at 60 Hz saves some more on the desktop. A game's own SAINT_FPS_CAP wins.
+set -uo pipefail
+. /usr/libexec/saintos/lib.sh
+
+STATE="${XDG_RUNTIME_DIR:-/tmp}/saintos"
+BEFORE="$STATE/mode-before-battery"
+AUTO_OFF="$HOME/.config/saintos/battery-auto-off"
+MODE_FILE="${XDG_RUNTIME_DIR:-/tmp}/saintctl-mode"
+SIXTY_OFF="$HOME/.config/saintos/battery-60-off"
+PANELS="$STATE/battery-panel-modes"   # NAME ORIGINAL-MODE MODE-WE-SET
+
+niri_ok() {
+    command -v niri >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 || return 1
+    if [ -z "${NIRI_SOCKET:-}" ]; then   # started by systemd before Niri shared its socket: look for it
+        NIRI_SOCKET="$(ls -t "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"/niri.*.sock 2>/dev/null | head -n 1)"
+        [ -n "$NIRI_SOCKET" ] || return 1
+        export NIRI_SOCKET
+    fi
+    niri msg version >/dev/null 2>&1
+}
+# Built-in panels: name, current mode and the fastest mode at the same size that's 60 Hz or less.
+# Mode strings as Niri wants them: WIDTHxHEIGHT@HZ with three decimals.
+outputs_py() {   # $1: python code run for each output x, with f(mode) formatting a mode
+    niri msg --json outputs 2>/dev/null | python3 -c '
+import json, sys
+o = json.load(sys.stdin)
+f = lambda m: "%dx%d@%.3f" % (m["width"], m["height"], m["refresh_rate"] / 1000)
+for x in (o.values() if isinstance(o, dict) else o):
+    if x.get("current_mode") is None:
+        continue
+    c = x["modes"][x["current_mode"]]
+'"$1" "${@:2}"
+}
+panel_modes() {
+    outputs_py '
+    if not x["name"].startswith(("eDP", "LVDS", "DSI")) or c["refresh_rate"] <= 61000:
+        continue
+    s = [m for m in x["modes"] if (m["width"], m["height"]) == (c["width"], c["height"]) and m["refresh_rate"] <= 60500]
+    if s:
+        print(x["name"], f(c), f(max(s, key=lambda m: m["refresh_rate"])))'
+}
+current_mode() {
+    outputs_py '
+    if x["name"] == sys.argv[1]:
+        print(f(c))' "$1"
+}
+panels_sixty() {
+    [ -e "$SIXTY_OFF" ] && return 0
+    niri_ok || return 0
+    local name cur set
+    while read -r name cur set; do
+        [ -n "$name" ] || continue
+        niri msg output "$name" mode "$set" >/dev/null 2>&1 && printf '%s %s %s\n' "$name" "$cur" "$set" >> "$PANELS"
+    done < <(panel_modes)
+}
+panels_restore() {
+    [ -f "$PANELS" ] || return 0
+    niri_ok || return 0
+    local name orig set
+    while read -r name orig set; do
+        [ -n "$name" ] || continue
+        # Only where it's still the mode we set: a refresh rate you picked meanwhile stays.
+        [ "$(current_mode "$name")" = "$set" ] && niri msg output "$name" mode "$orig" >/dev/null 2>&1
+    done < "$PANELS"
+    rm -f "$PANELS"
+}
+
+bats() { ls -d /sys/class/power_supply/BAT* 2>/dev/null; }
+on_mains() {
+    local p
+    for p in /sys/class/power_supply/*; do
+        [ "$(cat "$p/type" 2>/dev/null)" = Battery ] && continue
+        [ "$(cat "$p/online" 2>/dev/null)" = 1 ] && return 0
+    done
+    return 1
+}
+val() { cat "$1" 2>/dev/null; }
+
+case "${1:-status}" in
+    status)
+        [ -n "$(bats)" ] || { echo "No battery: this PC runs on mains power only."; exit 0; }
+        for b in $(bats); do
+            n="$(basename "$b")"; cap="$(val "$b/capacity")"; st="$(val "$b/status")"
+            full="$(val "$b/energy_full")"; design="$(val "$b/energy_full_design")"
+            [ -n "$full" ] || { full="$(val "$b/charge_full")"; design="$(val "$b/charge_full_design")"; }
+            health=""; [ -n "$full" ] && [ "${design:-0}" -gt 0 ] && health="$(( full * 100 / design ))% of its original capacity"
+            cyc="$(val "$b/cycle_count")"; [ "${cyc:-0}" -gt 0 ] 2>/dev/null || cyc=""
+            echo "$n: ${cap:-?}%, ${st:-unknown}${health:+; health: $health}${cyc:+; $cyc charge cycles}"
+            if [ -e "$b/charge_control_end_threshold" ]; then
+                l="$(val "$b/charge_control_end_threshold")"
+                if [ "${l:-100}" -lt 100 ]; then echo "  charge limit: stops at ${l}% (saintctl battery limit off for a full charge)"
+                else echo "  charge limit: none, charges to 100% (saintctl battery limit 80 makes it last longer)"; fi
+            else
+                echo "  charge limit: this laptop's firmware doesn't offer one to Linux"
+            fi
+        done
+        if on_mains; then echo "Power: plugged in"; else echo "Power: on battery"; fi
+        if [ -e "$AUTO_OFF" ]; then echo "Unplugging: changes nothing (saintctl battery auto on)"
+        else echo "Unplugging: Battery mode; plugging in: back to the mode you had (saintctl battery auto off)"; fi
+        if [ -e "$SIXTY_OFF" ]; then echo "On battery, the screen and games keep their full speed (saintctl battery sixty on)"
+        else echo "On battery: laptop screen at 60 Hz, games capped at 60 FPS (saintctl battery sixty off)"; fi
+        ;;
+    limit)
+        v="${2:-}"; [ "$v" = off ] && v=100
+        [[ "$v" =~ ^[0-9]+$ ]] && [ "$v" -ge 50 ] && [ "$v" -le 100 ] || die "saintctl battery limit 50-100 | off"
+        ok=0; for b in $(bats); do [ -e "$b/charge_control_end_threshold" ] && ok=1; done
+        [ "$ok" = 1 ] || die "this laptop's firmware doesn't offer a charge limit to Linux"
+        if [ "$(id -u)" = 0 ]; then /usr/libexec/saintos/saintctl-helper battery-limit "$v"
+        else pkexec /usr/libexec/saintos/saintctl-helper battery-limit "$v"; fi || exit 1
+        if [ "$v" -lt 100 ]; then echo "Charging stops at ${v}% from now on."; else echo "Charging to 100% again."; fi
+        ;;
+    auto)
+        case "${2:-}" in
+            on) rm -f "$AUTO_OFF"; echo "Unplugging switches to Battery mode; plugging in switches back." ;;
+            off) mkdir -p "$(dirname "$AUTO_OFF")"; touch "$AUTO_OFF"; rm -f "$BEFORE"; echo "Unplugging and plugging in change nothing now." ;;
+            *) die "saintctl battery auto on|off" ;;
+        esac
+        ;;
+    sixty)
+        mkdir -p "$STATE"
+        case "${2:-}" in
+            on) rm -f "$SIXTY_OFF"; echo "On battery: laptop screen at 60 Hz, games capped at 60 FPS."
+                on_mains || panels_sixty ;;
+            off) mkdir -p "$(dirname "$SIXTY_OFF")"; touch "$SIXTY_OFF"; panels_restore
+                 echo "On battery, the screen and games keep their full speed." ;;
+            *) die "saintctl battery sixty on|off" ;;
+        esac
+        ;;
+    apply)   # saintos-power.service, when the mains state flips (and once at login)
+        [ -n "$(bats)" ] || exit 0
+        mkdir -p "$STATE"
+        if on_mains; then panels_restore; elif [ ! -f "$PANELS" ]; then panels_sixty; fi
+        saintctl powerd-sync >/dev/null 2>&1 || true   # Dynamic Boost: on in Gaming/Omega on mains only
+        [ ! -e "$AUTO_OFF" ] || exit 0
+        cur="$(awk '{ print $1 }' "$MODE_FILE" 2>/dev/null)"
+        if on_mains; then
+            [ -f "$BEFORE" ] || exit 0
+            prev="$(cat "$BEFORE")"; rm -f "$BEFORE"
+            case "$prev" in omega|gaming|balanced) ;; *) exit 0 ;; esac
+            [ "$cur" = battery ] || exit 0   # you picked something else meanwhile: keep it
+            saintctl mode "$prev" --quiet >/dev/null 2>&1 || true
+            saint_notify "Plugged in" "Back to ${prev^} mode."
+        else
+            [ "$cur" = battery ] && exit 0
+            printf '%s\n' "${cur:-balanced}" > "$BEFORE"
+            saintctl mode battery --quiet >/dev/null 2>&1 || true
+            saint_notify "On battery" "Battery mode until you plug in (saintctl battery auto off to stop this)."
+        fi
+        ;;
+    -h|--help|help) sed -n '3,/^set -uo/p' "$0" | sed '$d; s/^# \{0,1\}//' ;;
+    *) die "saintctl battery [status|limit N|limit off|auto on|off|sixty on|off]" ;;
+esac

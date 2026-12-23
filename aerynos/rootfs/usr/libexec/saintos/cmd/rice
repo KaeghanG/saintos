@@ -1,0 +1,407 @@
+#!/bin/bash
+# summary: Rice packs: your whole look and setup in one file to share, and other people's to try (with undo)
+#
+# saintctl rice export [NAME]     write ~/NAME.saintrice: your theme (when it's your own; a built-in one by name), your
+#                                 Niri, Waybar, Alacritty and MangoHud configs, and your light, season and glass choices
+# saintctl rice show FILE         what's in a pack, and every command its configs would run
+# saintctl rice import FILE       its look first: theme, colors, wallpapers (none of that can run anything). If it has
+#                                 configs too, it lists every command they would run and asks before using them.
+# saintctl rice import FILE --look-only
+# saintctl rice undo              put back everything the last import changed
+# saintctl rice menu              the same from a menu (packs in ~/Downloads and your home folder)
+#
+# Never in a pack: the files SaintOS writes for you (the theme's colors), your monitor layout, your location.
+# A pack is checked before anything is unpacked: plain files with known names only, no links, nothing outside its
+# folders, pictures that really are pictures, and theme values without characters a config file could misread.
+set -uo pipefail
+. /usr/libexec/saintos/lib.sh
+
+CFG="$HOME/.config"   # the same place the theme engine uses
+THEMES="${XDG_DATA_HOME:-$HOME/.local/share}/saintos/themes"
+SYS_THEMES=/usr/share/saintos/themes
+BACKUPS="${XDG_STATE_HOME:-$HOME/.local/state}/saintos/rice-backups"
+LIGHT_CONF="$CFG/saintos/light.conf"
+THEME_CMD=/usr/libexec/saintos/cmd/theme
+SKEL=/etc/skel/.config   # SaintOS's own configs: commands that are the same as in these aren't news
+MAX_BYTES=$(( 400 * 1024 * 1024 ))
+ID_RE='^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$'
+FILE_RE='^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
+VALUE_RE='^"?[-A-Za-z0-9 #._,:+()]*"?$'
+# The configs a pack can carry, under config/ in the pack and ~/.config here. Your own Niri *.kdl files come on top.
+CONFIGS=(waybar/config.jsonc waybar/config waybar/style.css alacritty/alacritty.toml MangoHud/MangoHud.conf)
+
+TMP_DIRS=()
+cleanup() { local d; for d in "${TMP_DIRS[@]}"; do rm -rf -- "${d:?}"; done; }
+trap cleanup EXIT
+NEW_TMP=""
+new_tmp() { NEW_TMP="$(mktemp -d)" || die "no temporary folder"; TMP_DIRS+=("$NEW_TMP"); }   # not in $( ): cleanup needs it
+
+conf_get() { [ -f "$1" ] && sed -n "s/^$2=//p" "$1" | tail -n 1 | sed 's/^"\(.*\)"$/\1/'; }
+conf_put() {   # conf_put FILE KEY [VALUE]: set, or remove without a value
+    mkdir -p "$(dirname "$1")"; touch "$1"
+    sed -i "/^$2=/d" "$1"
+    [ $# -lt 3 ] || printf '%s=%s\n' "$2" "$3" >> "$1"
+}
+on_off() { if [ "$1" = off ]; then echo off; else echo on; fi; }
+
+# ── export ─────────────────────────────────────────────────────────────────
+niri_files() {   # your own Niri files: all but the ones SaintOS writes (theme colors) and your monitors
+    local f n
+    for f in "$CFG"/niri/*.kdl; do
+        [ -f "$f" ] || continue
+        n="${f##*/}"
+        case "$n" in saintos-theme.kdl|saintos-outputs.kdl) continue ;; esac
+        [[ "$n" =~ $FILE_RE ]] && printf '%s\n' "$n"
+    done
+}
+
+theme_file_ok() {   # theme_file_ok NAME [SUB]: a file a theme folder may have
+    if [ "${2:-}" = lock ]; then [[ "$1" =~ $FILE_RE ]] && [[ "$1" == *.png ]]; return; fi
+    [[ "$1" =~ $FILE_RE ]] && [[ "$1" =~ \.(conf|jpg|jpeg|png|webp)$ ]]
+}
+
+copy_theme() {   # copy_theme SRC DEST: the files a pack may carry; anything else stays behind
+    local f n
+    mkdir -p "$2"
+    for f in "$1"/*; do
+        n="${f##*/}"
+        if [ -d "$f" ] && [ "$n" = lock ]; then
+            mkdir -p "$2/lock"
+            for g in "$f"/*; do
+                if [ -f "$g" ] && theme_file_ok "${g##*/}" lock; then cp -- "$g" "$2/lock/"; else note "Left out $g"; fi
+            done
+        elif [ -f "$f" ] && theme_file_ok "$n"; then cp -- "$f" "$2/"
+        else note "Left out $f (a theme folder holds .conf files and pictures)"; fi
+    done
+}
+
+do_export() {
+    local name="${1:-my-rice}" out stage id f items=()
+    [[ "$name" =~ $ID_RE ]] || die "a pack's name is letters, digits, - and _ (like my-rice)"
+    out="$HOME/$name.saintrice"
+    [ ! -e "$out" ] || die "$out already exists: pick another name, or move that one away first"
+    new_tmp; stage="$NEW_TMP"
+    id="$("$THEME_CMD" current)"
+    {
+        echo "# A SaintOS rice pack: saintctl rice show $name.saintrice, saintctl rice import $name.saintrice"
+        echo "NAME=$name"
+        echo "MADE=$(date +%F)"
+        echo "SAINTOS=$( . /etc/os-release 2>/dev/null; echo "${VERSION_ID:-unknown}" | tr -cd 'A-Za-z0-9._-')"
+        echo "THEME=$id"
+        echo "LIGHT=$(on_off "$(conf_get "$LIGHT_CONF" LIGHT)")"
+        echo "SEASONS=$(on_off "$(conf_get "$LIGHT_CONF" SEASONS)")"
+        echo "GLASS=$( [ -f "$CFG/saintos/glass-off" ] && echo off || echo on)"
+    } > "$stage/rice.conf"
+    items+=(rice.conf)
+    if [ -f "$THEMES/$id/theme.conf" ]; then   # your own theme travels in the pack; a built-in one goes by name
+        copy_theme "$THEMES/$id" "$stage/theme/$id"
+        items+=(theme)
+    fi
+    while read -r f; do
+        mkdir -p "$stage/config/niri"; cp -- "$CFG/niri/$f" "$stage/config/niri/$f"
+    done < <(niri_files)
+    for f in "${CONFIGS[@]}"; do
+        [ -f "$CFG/$f" ] || continue
+        mkdir -p "$stage/config/${f%/*}"; cp -- "$CFG/$f" "$stage/config/$f"
+    done
+    [ -d "$stage/config" ] && items+=(config)
+    tar -C "$stage" --owner=0 --group=0 --numeric-owner --mode='u=rwX,go=rX' -czf "$out" "${items[@]}" || die "couldn't write $out"
+    echo "Wrote $out ($(du -h "$out" | cut -f1))."
+    echo "  theme: $id ($( [ -d "$stage/theme" ] && echo "yours, in the pack" || echo "built in, by name"))"
+    [ -d "$stage/config" ] && echo "  configs: $(cd "$stage/config" && find . -type f -printf '%P\n' | sort | tr '\n' ' ')"
+    if [ -d "$stage/config" ] && grep -rnF -- "$HOME" "$stage/config" >/dev/null 2>&1; then
+        echo
+        echo "These lines name your home folder (and so your user name). Check them before you share the pack:"
+        grep -rnF -- "$HOME" "$stage/config" | sed "s|^$stage/config/|  |" | cut -c1-160
+    fi
+    echo
+    echo "Someone else can look inside first: saintctl rice show $name.saintrice"
+}
+
+# ── checking a pack ─────────────────────────────────────────────────────────
+allowed_name() {   # a path inside a pack (no leading ./ or trailing /)
+    local n="$1" c id sub file
+    case "$n" in
+        rice.conf|theme|config|config/niri|config/waybar|config/alacritty|config/MangoHud) return 0 ;;
+        config/niri/*)
+            file="${n#config/niri/}"
+            [[ "$file" =~ $FILE_RE ]] && [[ "$file" == *.kdl ]] && [[ "$file" != saintos-* ]]
+            return ;;
+        config/*)
+            for c in "${CONFIGS[@]}"; do [ "$n" = "config/$c" ] && return 0; done
+            return 1 ;;
+        theme/*)
+            IFS=/ read -r _ id sub file <<< "$n"
+            [[ "$id" =~ $ID_RE ]] || return 1
+            [ -z "$sub" ] && return 0
+            if [ "$sub" = lock ]; then [ -z "$file" ] && return 0; theme_file_ok "$file" lock; return; fi
+            [ -z "$file" ] && theme_file_ok "$sub"
+            return ;;
+    esac
+    return 1
+}
+
+magic_ok() {   # pictures must really be pictures
+    local hex
+    hex="$(head -c 12 "$1" | od -An -tx1 | tr -d ' \n')"
+    case "$1" in
+        *.jpg|*.jpeg) [[ "$hex" == ffd8ff* ]] ;;
+        *.png) [[ "$hex" == 89504e470d0a1a0a* ]] ;;
+        *.webp) [[ "$hex" == 52494646????????57454250 ]] ;;
+        *) return 0 ;;
+    esac
+}
+
+conf_ok() {   # KEY=VALUE lines and comments only, with values a theme can use
+    local line n=0
+    while IFS= read -r line || [ -n "$line" ]; do
+        n=$(( n + 1 ))
+        line="${line%$'\r'}"
+        case "$line" in ''|'#'*) continue ;; esac
+        if ! [[ "${line%%=*}" =~ ^[A-Z][A-Z0-9_]*$ ]] || [[ "$line" != *=* ]] || ! [[ "${line#*=}" =~ $VALUE_RE ]]; then
+            note "line $n of ${1##*/} isn't a plain setting: ${line:0:80}"
+            return 1
+        fi
+    done < "$1"
+}
+
+# open_pack FILE: check it, unpack it into a new folder (PACK), check again. Not in $( ): die must end the script.
+PACK=""
+open_pack() {
+    local file="$1" line perms owner size day time name total=0 count=0 dir p
+    [ -f "$file" ] || die "no file $file"
+    [ "$(stat -c %s "$file")" -le "$MAX_BYTES" ] || die "$file is too big for a rice pack (over 400 MB)"
+    gzip -t "$file" 2>/dev/null || die "$file isn't a rice pack (not a .tar.gz)"
+    while IFS= read -r line; do
+        read -r perms owner size day time name <<< "$line"
+        case "${perms:0:1}" in -|d) ;; *) die "refusing $file: it has a link or a special file (${name:0:80})" ;; esac
+        name="${name#./}"; name="${name%/}"
+        [ -z "$name" ] || [ "$name" = . ] && continue
+        allowed_name "$name" || die "refusing $file: it has a file a rice pack can't have (${name:0:80})"
+        [[ "$size" =~ ^[0-9]+$ ]] || die "refusing $file: unreadable listing"
+        total=$(( total + size )); count=$(( count + 1 ))
+    done < <(tar --list --verbose --numeric-owner --quoting-style=escape -zf "$file" 2>/dev/null)
+    [ "$count" -gt 0 ] || die "$file is empty or not a rice pack"
+    [ "$count" -le 600 ] || die "refusing $file: too many files ($count)"
+    [ "$total" -le "$MAX_BYTES" ] || die "refusing $file: over 400 MB unpacked"
+    new_tmp; dir="$NEW_TMP"
+    tar -xzf "$file" -C "$dir" --no-same-owner --no-same-permissions 2>/dev/null || die "couldn't unpack $file"
+    # Again on what is now on disk: only folders and plain files, all with names a pack may have.
+    [ -z "$(find "$dir" -mindepth 1 ! -type f ! -type d -print -quit)" ] || die "refusing $file: it unpacked a link"
+    while IFS= read -r p; do
+        allowed_name "$p" || die "refusing $file: ${p:0:80}"
+        if [ -f "$dir/$p" ]; then
+            magic_ok "$dir/$p" || die "refusing $file: ${p##*/} isn't the picture its name says"
+            case "$p" in rice.conf|theme/*.conf) conf_ok "$dir/$p" || die "refusing $file: ${p} has more than settings in it" ;; esac
+        fi
+    done < <(find "$dir" -mindepth 1 -printf '%P\n')
+    [ -f "$dir/rice.conf" ] || die "$file has no rice.conf: not a rice pack"
+    [ "$(find "$dir/theme" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l)" -le 1 ] || die "refusing $file: more than one theme in it"
+    PACK="$dir"
+}
+
+pack_theme() {   # the theme a pack uses: its own (theme/<id>) or a built-in one by name
+    local dir="$1" t
+    t="$(find "$dir/theme" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null | head -n 1)"
+    [ -n "$t" ] || t="$(conf_get "$dir/rice.conf" THEME)"
+    [[ "$t" =~ $ID_RE ]] || die "the pack names no theme it can use"
+    printf '%s\n' "$t"
+}
+
+# Every line in a pack's configs that runs a program, or changes how programs start, and that isn't the same as in
+# SaintOS's own configs (those are only counted). STOCK_SAME = that count. Returns 1 when there are no new ones.
+STOCK_SAME=0
+list_commands() {
+    local dir="$1/config" found=1 f out line text shown
+    STOCK_SAME=0
+    [ -d "$dir" ] || return 1
+    while IFS= read -r f; do
+        case "$f" in
+            niri/*) out="$(grep -nE '(^|[^-a-z])(spawn|spawn-sh|spawn-at-startup|spawn-sh-at-startup)([^-a-z]|$)|LD_PRELOAD|LD_LIBRARY_PATH' "$dir/$f" | grep -vE '^[0-9]+:[[:space:]]*//')" ;;
+            waybar/*) out="$(grep -nE '"(exec|exec-if|exec-on-event|on-click[a-z-]*|on-scroll[a-z-]*|on-update)"[[:space:]]*:' "$dir/$f")" ;;
+            alacritty/*) out="$(grep -nE '^[[:space:]]*\[(terminal\.)?shell\]|(^|[^a-z_])(program|command|shell)[[:space:]]*=' "$dir/$f")" ;;
+            MangoHud/*) out="$(grep -nE '^[[:space:]]*exec[[:space:]]*=' "$dir/$f")" ;;
+            *) out="" ;;
+        esac
+        [ -n "$out" ] || continue
+        shown=0
+        while IFS= read -r line; do
+            text="${line#*:}"
+            if [ -f "$SKEL/$f" ] && grep -qxF -- "$text" "$SKEL/$f"; then STOCK_SAME=$(( STOCK_SAME + 1 )); continue; fi
+            [ "$shown" = 1 ] || printf '  %s\n' "$f"
+            shown=1; found=0
+            printf '    line %s: %s\n' "${line%%:*}" "$(printf '%s' "$text" | sed 's/^[[:space:]]*//')" | cut -c1-150
+        done <<< "$out"
+    done < <(find "$dir" -type f -printf '%P\n' | sort)
+    return $found
+}
+
+commands_report() {   # commands_report DIR: the list, in words
+    if list_commands "$1" > "$1/.commands"; then
+        echo "Commands its configs would run that SaintOS's own configs don't (on key presses, at login, from the bar):"
+        cat "$1/.commands"
+        [ "$STOCK_SAME" -eq 0 ] || echo "  (and $STOCK_SAME more that are the same as in SaintOS's own configs)"
+    elif [ "$STOCK_SAME" -gt 0 ]; then
+        echo "Its configs run only commands SaintOS's own configs run too ($STOCK_SAME of them)."
+    else
+        echo "Its configs run no commands."
+    fi
+}
+
+summary() {   # summary DIR: what a pack holds
+    local dir="$1" t tn
+    t="$(pack_theme "$dir")" || exit 1
+    if [ -d "$dir/theme/$t" ]; then tn="$(conf_get "$dir/theme/$t/theme.conf" THEME_NAME) ($t), its own theme, in the pack"
+    else tn="$t, a built-in theme$( [ -f "$SYS_THEMES/$t/theme.conf" ] || [ -f "$THEMES/$t/theme.conf" ] || echo " THIS SYSTEM DOESN'T HAVE")"; fi
+    echo "Rice pack: $(conf_get "$dir/rice.conf" NAME), made $(conf_get "$dir/rice.conf" MADE) on SaintOS $(conf_get "$dir/rice.conf" SAINTOS)"
+    echo "  theme:   $tn"
+    echo "  light:   Cathedral light $(on_off "$(conf_get "$dir/rice.conf" LIGHT)"), seasons $(on_off "$(conf_get "$dir/rice.conf" SEASONS)"), glass animations $(on_off "$(conf_get "$dir/rice.conf" GLASS)")"
+    if [ -d "$dir/config" ]; then echo "  configs: $(cd "$dir/config" && find . -type f -printf '%P\n' | sort | tr '\n' ' ')"
+    else echo "  configs: none (only a look)"; fi
+}
+
+do_show() {
+    local dir
+    [ -n "${1:-}" ] || die "saintctl rice show FILE"
+    open_pack "$1"; dir="$PACK"
+    summary "$dir"
+    echo
+    commands_report "$dir"
+}
+
+# ── import and undo ─────────────────────────────────────────────────────────
+BACKUP=""
+save_file() {   # keep what a file was before the import (or that it wasn't there), for undo
+    if [ -f "$1" ]; then mkdir -p "$BACKUP/files$(dirname "$1")"; cp -p -- "$1" "$BACKUP/files$1"
+    else printf '%s\n' "$1" >> "$BACKUP/new-files"; fi
+}
+
+do_import() {
+    local file="" look_only=0 dir t cur ans f niri_new=0 v
+    while [ $# -gt 0 ]; do
+        case "$1" in --look-only) look_only=1 ;; -*) die "unknown option $1" ;; *) file="$1" ;; esac
+        shift
+    done
+    [ -n "$file" ] || die "saintctl rice import FILE [--look-only]"
+    open_pack "$file"; dir="$PACK"
+    summary "$dir"
+    t="$(pack_theme "$dir")" || exit 1
+    if [ ! -d "$dir/theme/$t" ] && [ ! -f "$SYS_THEMES/$t/theme.conf" ] && [ ! -f "$THEMES/$t/theme.conf" ]; then
+        die "the pack uses the theme $t, which this system doesn't have"
+    fi
+    [ -f "$dir/theme/$t/theme.conf" ] || [ ! -d "$dir/theme/$t" ] || die "the pack's theme $t has no theme.conf"
+
+    BACKUP="$BACKUPS/$(date +%Y%m%d-%H%M%S)"
+    mkdir -p "$BACKUP" || die "couldn't make $BACKUP"
+    cur="$("$THEME_CMD" current)"
+    printf '%s\n' "$cur" > "$BACKUP/theme-before"
+
+    # The look: theme, light, seasons, glass.
+    if [ -d "$dir/theme/$t" ]; then
+        if [ -d "$THEMES/$t" ]; then mkdir -p "$BACKUP/themes"; mv -- "$THEMES/$t" "$BACKUP/themes/$t"
+        else printf '%s\n' "$t" >> "$BACKUP/new-themes"; fi
+        mkdir -p "$THEMES"; cp -r -- "$dir/theme/$t" "$THEMES/$t"
+        [ -f "$SYS_THEMES/$t/theme.conf" ] && note "The pack's $t stands in for the built-in one for you (saintctl rice undo goes back)."
+    fi
+    save_file "$LIGHT_CONF"; save_file "$CFG/saintos/glass-off"
+    v="$(conf_get "$dir/rice.conf" LIGHT)"; if [ "$v" = off ]; then conf_put "$LIGHT_CONF" LIGHT off; else conf_put "$LIGHT_CONF" LIGHT; fi
+    v="$(conf_get "$dir/rice.conf" SEASONS)"; if [ "$v" = off ]; then conf_put "$LIGHT_CONF" SEASONS off; else conf_put "$LIGHT_CONF" SEASONS; fi
+    v="$(conf_get "$dir/rice.conf" GLASS)"; if [ "$v" = off ]; then mkdir -p "$CFG/saintos"; touch "$CFG/saintos/glass-off"; else rm -f "$CFG/saintos/glass-off"; fi
+
+    # The configs: only after showing what they run, and asking.
+    if [ -d "$dir/config" ] && [ "$look_only" = 0 ]; then
+        echo
+        if [ ! -t 0 ]; then
+            echo "The pack also has configs. To look at them and maybe use them: saintctl rice import $file (in a terminal)"
+        else
+            commands_report "$dir"
+            read -r -p "Use its configs too (yours are kept for saintctl rice undo)? [y/N] " ans
+            if [[ "$ans" =~ ^[Yy] ]]; then
+                while IFS= read -r f; do
+                    save_file "$CFG/$f"
+                    install -D -m 0644 -- "$dir/config/$f" "$CFG/$f"
+                    [[ "$f" == niri/* ]] && niri_new=1
+                done < <(find "$dir/config" -type f -printf '%P\n' | sort)
+            fi
+        fi
+    fi
+
+    "$THEME_CMD" set "$t" || note "The theme didn't apply cleanly."
+    if [ "$niri_new" = 1 ]; then
+        grep -q 'include "saintos-theme.kdl"' "$CFG/niri/config.kdl" 2>/dev/null \
+            || note "Its Niri config.kdl doesn't include saintos-theme.kdl, so theme colors won't reach Niri."
+        if command -v niri >/dev/null 2>&1 && ! niri validate -c "$CFG/niri/config.kdl" >/dev/null 2>&1; then
+            note "Niri says the pack's config isn't valid here, so your Niri config is back as it was."
+            restore "$BACKUP" niri
+        fi
+    fi
+    pkill -USR2 -x -u "$(id -u)" waybar 2>/dev/null || true
+    echo
+    echo "Done. saintctl rice undo puts back everything this import changed."
+}
+
+# restore BACKUP [niri]: put files back as they were (only Niri's with "niri").
+restore() {
+    local b="$1" only="${2:-}" rel p
+    if [ -d "$b/files" ]; then
+        while IFS= read -r rel; do
+            p="/$rel"
+            [ "$only" = niri ] && [[ "$p" != "$CFG/niri/"* ]] && continue
+            install -D -m 0644 -- "$b/files/$rel" "$p"
+        done < <(find "$b/files" -type f -printf '%P\n')
+    fi
+    if [ -f "$b/new-files" ]; then
+        while IFS= read -r p; do
+            [ "$only" = niri ] && [[ "$p" != "$CFG/niri/"* ]] && continue
+            rm -f -- "$p"
+        done < "$b/new-files"
+    fi
+}
+
+do_undo() {
+    local last t d
+    last="$(find "$BACKUPS" -mindepth 1 -maxdepth 1 -type d -regextype posix-extended -regex '.*/[0-9]{8}-[0-9]{6}' 2>/dev/null | sort | tail -n 1)"
+    [ -n "$last" ] || die "no import to undo"
+    restore "$last"
+    if [ -f "$last/new-themes" ]; then
+        while IFS= read -r t; do [[ "$t" =~ $ID_RE ]] && rm -rf -- "${THEMES:?}/$t"; done < "$last/new-themes"
+    fi
+    if [ -d "$last/themes" ]; then
+        for d in "$last/themes"/*/; do
+            t="$(basename "$d")"
+            [[ "$t" =~ $ID_RE ]] || continue
+            rm -rf -- "${THEMES:?}/$t"; mv -- "${d%/}" "$THEMES/$t"
+        done
+    fi
+    t="$(cat "$last/theme-before" 2>/dev/null)"
+    "$THEME_CMD" set "${t:-stained-glass}" || true
+    mv -- "$last" "$last.undone"
+    pkill -USR2 -x -u "$(id -u)" waybar 2>/dev/null || true
+    echo "Back as it was before the import of $(basename "$last" | sed 's/^\(....\)\(..\)\(..\)-\(..\)\(..\).*/\1-\2-\3 \4:\5/')."
+}
+
+do_menu() {
+    local items=() f sel
+    items+=("  Export my rice (to ~/my-rice.saintrice)")
+    for f in "$HOME"/Downloads/*.saintrice "$HOME"/*.saintrice; do
+        [ -f "$f" ] && items+=("  Import ${f/#$HOME/~}")
+    done
+    [ -n "$(find "$BACKUPS" -mindepth 1 -maxdepth 1 -type d -regextype posix-extended -regex '.*/[0-9]{8}-[0-9]{6}' 2>/dev/null)" ] \
+        && items+=("  Undo the last import")
+    sel="$(printf '%s\n' "${items[@]}" | saint_dmenu "Rice packs")" || true
+    case "$sel" in
+        *"Export my rice"*) exec alacritty --class saintos-float --hold -e saintctl rice export ;;
+        *"Import "*) f="${sel#*Import }"; f="${f/#\~/$HOME}"; exec alacritty --class saintos-float --hold -e saintctl rice import "$f" ;;
+        *"Undo the last import"*) exec alacritty --class saintos-float --hold -e saintctl rice undo ;;
+    esac
+}
+
+case "${1:-}" in
+    export) shift; do_export "$@" ;;
+    show) shift; do_show "$@" ;;
+    import) shift; do_import "$@" ;;
+    undo) do_undo ;;
+    menu) do_menu ;;
+    ""|-h|--help|help) sed -n '3,/^set /p' "$0" | sed '$d; s/^# \{0,1\}//' ;;
+    *) die "saintctl rice export|show|import|undo|menu" ;;
+esac

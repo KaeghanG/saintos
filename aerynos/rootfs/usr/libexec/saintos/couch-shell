@@ -1,0 +1,20 @@
+#!/bin/bash
+# Couch mode's shell: Gjallarhorn in couch mode, started again if it closes or crashes. Three quick exits in a row
+# mean something is wrong, so it hands over to the desktop instead of looping.
+. /usr/libexec/saintos/lib.sh
+export GJALLARHORN_EXIT_COMMAND="saintctl session switch desktop"
+export GJALLARHORN_EXIT_LABEL="Switch to desktop"
+next="${XDG_STATE_HOME:-$HOME/.local/state}/saintos/next-session"
+command -v gjallarhorn >/dev/null 2>&1 || exec saintctl session switch desktop
+quick=0
+while :; do
+    start=$(date +%s)
+    gjallarhorn --couch-session
+    [ -s "$next" ] && exit 0   # a switch is under way
+    if [ $(( $(date +%s) - start )) -lt 60 ]; then quick=$((quick + 1)); else quick=0; fi
+    if [ "$quick" -ge 3 ]; then
+        saint_notify "Couch mode" "Gjallarhorn keeps closing, so here is the desktop. Try it again with Super+Ctrl+G."
+        exec saintctl session switch desktop
+    fi
+    sleep 1
+done

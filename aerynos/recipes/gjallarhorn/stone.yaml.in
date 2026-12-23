@@ -1,0 +1,47 @@
+#
+# SaintOS: Gjallarhorn, the game launcher (https://github.com/KaeghanG/gjallarhorn), built from source.
+# prepare.sh fills in the version and the source's checksum, and puts the source next to the recipe (/work).
+#
+name        : gjallarhorn
+version     : "@VERSION@"
+release     : @RELEASE@
+homepage    : https://github.com/KaeghanG/gjallarhorn
+upstreams   :
+    # Unpacked into gjallarhorn/: npm mistakes a folder named like a tarball for one.
+    - file:///work/gjallarhorn-src.tar.gz :
+        hash      : @SHA256@
+        unpackdir : gjallarhorn
+summary     : One launcher for every game, with a controller-driven couch mode
+description : |
+    Gjallarhorn puts Steam, Epic and GOG (through Heroic), Lutris and emulator games in one library, with
+    price comparison, play reports, save backups and a Big-Picture-style couch mode for controllers.
+license     : MIT
+# npm downloads the JavaScript dependencies and Electron itself.
+networking  : true
+# Electron ships stripped, prebuilt binaries: nothing to split or strip.
+debug       : false
+strip       : false
+builddeps   :
+    - binary(node)
+    - binary(npm)
+setup       : |
+    cd "$(dirname "$(find . -maxdepth 3 -name package.json -not -path '*/node_modules/*' | head -n 1)")"
+    npm ci --no-audit --no-fund
+build       : |
+    cd "$(dirname "$(find . -maxdepth 3 -name package.json -not -path '*/node_modules/*' | head -n 1)")"
+    npx vite build
+    # The Electron that npm just installed, no native modules to rebuild, only the unpacked app.
+    npx electron-builder --linux dir --x64 --publish never \
+        -c.electronDist=node_modules/electron/dist -c.npmRebuild=false
+install     : |
+    cd "$(dirname "$(find . -maxdepth 3 -name package.json -not -path '*/node_modules/*' | head -n 1)")"
+    app=%(installroot)/usr/lib/gjallarhorn
+    install -dm00755 "$app"
+    cp -a release/linux-unpacked/. "$app/"
+    # Chromium uses its user-namespace sandbox on SaintOS (Steam needs user namespaces too), so the setuid
+    # helper isn't needed; without the setuid bit it would only make Electron refuse to start.
+    rm -f "$app/chrome-sandbox"
+    install -Dm00755 %(pkgdir)/gjallarhorn.sh %(installroot)/usr/bin/gjallarhorn
+    install -Dm00644 %(pkgdir)/gjallarhorn.desktop %(installroot)/usr/share/applications/gjallarhorn.desktop
+    install -Dm00644 build/icon.svg %(installroot)/usr/share/icons/hicolor/scalable/apps/gjallarhorn.svg
+    install -Dm00644 LICENSE %(installroot)/usr/share/licenses/gjallarhorn/LICENSE

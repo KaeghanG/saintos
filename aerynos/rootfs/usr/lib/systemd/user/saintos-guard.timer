@@ -1,0 +1,11 @@
+[Unit]
+Description=SaintOS Performance guard: look for an update to check
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Timer]
+OnActiveSec=4min
+OnUnitActiveSec=30min
+
+[Install]
+WantedBy=graphical-session.target

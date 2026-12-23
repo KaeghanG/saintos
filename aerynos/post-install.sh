@@ -22,8 +22,8 @@ mv /etc/os-release.new /etc/os-release
 #--- SaintOS's tools come from the saintos-desktop package (modes are set there, and `saint` is its symlink).
 [ -x /usr/bin/saintctl ] || { echo "saintos-desktop is missing" >&2; exit 1; }
 
-#--- Default theme for new users: render Dark Angelic into /etc/skel, so Niri's include files exist at first login.
-/usr/libexec/saintos/cmd/theme set dark-angelic --home /etc/skel --no-reload
+#--- Default theme for new users: render Stained Glass into /etc/skel, so Niri's include files exist at first login.
+/usr/libexec/saintos/cmd/theme set stained-glass --home /etc/skel --no-reload
 
 #--- Hostname (aerynOS falls back to "aerynos" without one; the installer writes the user's choice).
 [ -s /etc/hostname ] || echo saintos > /etc/hostname
@@ -36,6 +36,9 @@ touch /etc/saintos/live-session
 #--- Starship prompt for new users (before useradd, which copies /etc/skel).
 grep -q 'starship init bash' /etc/skel/.bashrc 2>/dev/null ||
     echo 'command -v starship >/dev/null && eval "$(starship init bash)"' >> /etc/skel/.bashrc
+# "neofetch" is the name people type; fastfetch is what SaintOS ships (with the rose window). A real neofetch wins.
+grep -q 'alias neofetch' /etc/skel/.bashrc 2>/dev/null ||
+    echo 'command -v neofetch >/dev/null || alias neofetch=fastfetch' >> /etc/skel/.bashrc
 
 #--- Live user: no password, admin, autologin into Niri through greetd.
 groups="audio,adm,wheel,render,input,users,video"
@@ -78,6 +81,12 @@ systemctl set-default graphical.target
 systemctl disable nvidia-persistenced.service 2>/dev/null || true
 # Polkit password prompts inside the Niri session (user unit, started with graphical-session.target).
 systemctl --global enable hyprpolkitagent.service 2>/dev/null || echo "WARNING: could not enable hyprpolkitagent"
+# Performance guard: after an update and a reboot, checks the new state's speed (saintctl guard).
+systemctl --global enable saintos-guard.timer 2>/dev/null || echo "WARNING: could not enable saintos-guard.timer"
+systemctl --global enable saintos-shaders.service 2>/dev/null || echo "WARNING: could not enable saintos-shaders.service"
+systemctl --global enable saintos-light.timer 2>/dev/null || echo "WARNING: could not enable saintos-light.timer"
+systemctl --global enable saintos-config.path 2>/dev/null || echo "WARNING: could not enable saintos-config.path"
+systemctl enable saintos-firewall.service 2>/dev/null || echo "WARNING: could not enable saintos-firewall.service"
 
 #--- Flathub for apps that aren't in the aerynOS repo.
 flatpak remote-add --if-not-exists --system flathub https://dl.flathub.org/repo/flathub.flatpakrepo || true

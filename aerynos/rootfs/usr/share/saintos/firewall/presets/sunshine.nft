@@ -1,0 +1,5 @@
+# Sunshine: stream your games to Moonlight on a TV, phone or another PC (from your network only)
+add rule inet saintos allow ip saddr @lan4 tcp dport { 47984, 47989, 47990, 48010 } accept
+add rule inet saintos allow ip6 saddr @lan6 tcp dport { 47984, 47989, 47990, 48010 } accept
+add rule inet saintos allow ip saddr @lan4 udp dport { 47998-48000, 48002, 48010 } accept
+add rule inet saintos allow ip6 saddr @lan6 udp dport { 47998-48000, 48002, 48010 } accept

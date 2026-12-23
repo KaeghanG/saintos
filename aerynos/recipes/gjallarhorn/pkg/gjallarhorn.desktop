@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Gjallarhorn
+GenericName=Game Launcher
+Comment=One launcher for every game, with a couch mode for controllers
+Exec=gjallarhorn %U
+Icon=gjallarhorn
+Categories=Game;
+Keywords=games;launcher;steam;library;couch;
+Terminal=false
+StartupWMClass=Gjallarhorn

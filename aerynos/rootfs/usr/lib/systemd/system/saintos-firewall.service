@@ -1,0 +1,14 @@
+[Unit]
+Description=SaintOS firewall: block what the network didn't get asked for (saintctl firewall)
+Before=network-pre.target
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/saintos/firewall-load
+ExecReload=/usr/libexec/saintos/firewall-load
+ExecStop=/usr/libexec/saintos/firewall-load --stop
+
+[Install]
+WantedBy=multi-user.target

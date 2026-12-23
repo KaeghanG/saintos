@@ -1,0 +1,19 @@
+#!/bin/bash
+# firewall-helper: changes the SaintOS firewall as root (through pkexec, which asks for your password; see
+# org.saintos.firewall.policy). Accepts only these commands, and only preset names that exist.
+#   on | off | allow PRESET | deny PRESET
+set -euo pipefail
+PATH=/usr/sbin:/usr/bin
+umask 022
+die() { echo "firewall-helper: $*" >&2; exit 2; }
+[ "$(id -u)" = 0 ] || die "must run as root"
+ON=/etc/saintos/firewall.d
+preset() { [[ "${1:-}" =~ ^[a-z0-9-]+$ ]] && [ -f "/usr/share/saintos/firewall/presets/$1.nft" ] || die "no preset '${1:-}'"; }
+reload() { if systemctl is-active -q saintos-firewall.service; then systemctl reload saintos-firewall.service; fi; }
+case "${1:-}" in
+    on)    systemctl enable --now saintos-firewall.service; systemctl reload saintos-firewall.service ;;
+    off)   systemctl disable --now saintos-firewall.service ;;
+    allow) preset "${2:-}"; mkdir -p "$ON"; : > "$ON/$2.nft"; reload ;;
+    deny)  preset "${2:-}"; rm -f "$ON/$2.nft"; reload ;;
+    *) die "usage: firewall-helper on | off | allow PRESET | deny PRESET" ;;
+esac

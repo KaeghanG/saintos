@@ -1,0 +1,160 @@
+#!/bin/bash
+# summary: Per-game profiles: each game's own scheduler, mode, FPS cap and switches
+#
+# saintctl game list                     games with a profile
+# saintctl game find NAME                Steam app IDs of installed games whose name has NAME
+# saintctl game show ID                  a game's profile
+# saintctl game set ID KEY=VALUE...      change settings ("KEY=" removes one)
+# saintctl game edit ID                  open the profile in your editor
+# saintctl game reset ID                 delete the profile
+# saintctl game current                  the game running now and its profile
+#
+# ID is the Steam app ID (see find), or the program's name for games outside Steam. saint-game applies the
+# profile each time the game starts (Steam launch options: saint-game %command%).
+# Keys:
+#   MODE=gaming|omega          mode while it runs (Omega: background throttled, do not disturb, low latency)
+#   SCHED=flash|lavd|bpfland|cosmos|p2dq|rusty|eevdf    CPU scheduler while it runs (saintctl tune finds the best)
+#   SCHED_PRESET=performance|auto|powersave
+#   FPS_CAP=<number>           frame cap (in DXVK/VKD3D for Proton games, MangoHud for native ones)
+#   LOWLATENCY, DLSS_LATEST, DLSS_FG, SMOOTH_MOTION, NO_HUD, NO_DGPU, WAYLAND, NO_NTSYNC = 1 or 0   (see saint-game --help)
+#   FRAMEGEN=<lsfg-vk profile>  ENV="NAME=value NAME2=value"
+set -euo pipefail
+. /usr/libexec/saintos/lib.sh
+
+DIR="${XDG_CONFIG_HOME:-$HOME/.config}/saintos/games"
+RUN="${XDG_RUNTIME_DIR:-/tmp}/saintos"
+
+usage() { sed -n '3,21p' "$0" | sed 's/^# \{0,1\}//'; }
+
+valid_id() { [[ "$1" =~ ^[A-Za-z0-9._-]+$ ]] || die "game IDs are letters, numbers, dots, dashes and underscores: $1"; }
+
+# Steam library folders, one per line (native and Flatpak Steam).
+steam_libraries() {
+    local root vdf
+    for root in "$HOME/.local/share/Steam" "$HOME/.steam/steam" "$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam"; do
+        vdf="$root/steamapps/libraryfolders.vdf"
+        [ -f "$vdf" ] || continue
+        printf '%s\n' "$root"
+        sed -n 's/^[[:space:]]*"path"[[:space:]]*"\(.*\)"[[:space:]]*$/\1/p' "$vdf"
+    done | awk '!seen[$0]++'
+}
+
+# steam_name ID: the game's name from its Steam app manifest.
+steam_name() {
+    local lib
+    [[ "$1" =~ ^[0-9]+$ ]] || return 0
+    while read -r lib; do
+        if [ -f "$lib/steamapps/appmanifest_$1.acf" ]; then
+            sed -n 's/^[[:space:]]*"name"[[:space:]]*"\(.*\)"[[:space:]]*$/\1/p' "$lib/steamapps/appmanifest_$1.acf" | head -n 1
+            return 0
+        fi
+    done < <(steam_libraries)
+}
+
+check_kv() {
+    local key="${1%%=*}" value="${1#*=}"
+    [ "$key" != "$1" ] || die "settings look like KEY=VALUE: $1"
+    [ -z "$value" ] && return 0
+    case "$key" in
+        MODE) [[ "$value" =~ ^(gaming|omega)$ ]] || die "MODE is gaming or omega" ;;
+        SCHED) [[ "$value" =~ ^(flash|lavd|bpfland|cosmos|p2dq|rusty|eevdf)$ ]] || die "SCHED is flash, lavd, bpfland, cosmos, p2dq, rusty or eevdf" ;;
+        SCHED_PRESET) [[ "$value" =~ ^(performance|auto|powersave)$ ]] || die "SCHED_PRESET is performance, auto or powersave" ;;
+        FPS_CAP) [[ "$value" =~ ^[1-9][0-9]{0,3}$ ]] || die "FPS_CAP is a number of frames per second" ;;
+        LOWLATENCY|DLSS_LATEST|DLSS_FG|SMOOTH_MOTION|NO_HUD|NO_DGPU|WAYLAND|NO_NTSYNC) [[ "$value" =~ ^[01]$ ]] || die "$key is 1 or 0" ;;
+        FRAMEGEN) [[ "$value" =~ ^[A-Za-z0-9._-]+$ ]] || die "FRAMEGEN is an lsfg-vk profile name" ;;
+        ENV) [[ "$value" =~ ^([A-Za-z_][A-Za-z0-9_]*=[^[:space:]\"]*[[:space:]]*)+$ ]] || die "ENV looks like \"NAME=value NAME2=value\"" ;;
+        NAME) ;;
+        *) die "unknown setting $key (see saintctl game --help)" ;;
+    esac
+}
+
+# set_kv FILE KEY VALUE: replace or add KEY (an empty VALUE removes it).
+set_kv() {
+    local file="$1" key="$2" value="$3" tmp
+    tmp="$(mktemp "$file.XXXXXX")"
+    grep -v "^${key}=" "$file" > "$tmp" || true
+    if [ -n "$value" ]; then
+        case "$value" in *" "*) value="\"$value\"" ;; esac
+        printf '%s=%s\n' "$key" "$value" >> "$tmp"
+    fi
+    mv -f "$tmp" "$file"
+}
+
+new_profile() {
+    local id="$1" file="$DIR/$1.conf" name
+    [ -f "$file" ] && return 0
+    mkdir -p "$DIR"
+    name="$(steam_name "$id")"
+    printf '# SaintOS game profile for %s. Change it with: saintctl game set %s KEY=VALUE (see saintctl game --help)\n' "${name:-$id}" "$id" > "$file"
+    if [ -n "$name" ]; then printf 'NAME="%s"\n' "$name" >> "$file"; fi
+}
+
+show() {
+    local file="$DIR/$1.conf"
+    [ -f "$file" ] || { printf '%s has no profile: it uses the defaults (saintctl game set %s KEY=VALUE makes one)\n' "$1" "$1"; return 0; }
+    grep -v '^#' "$file" | grep -v '^$' || true
+}
+
+cmd="${1:-list}"
+shift || true
+case "$cmd" in
+    list)
+        found=0
+        for f in "$DIR"/*.conf; do
+            [ -f "$f" ] || continue
+            found=1
+            id="$(basename "$f" .conf)"
+            name="$(sed -n 's/^NAME="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$f" | head -n 1)"
+            settings="$(grep -E '^[A-Z_]+=' "$f" | grep -v '^NAME=' | tr '\n' ' ' || true)"
+            printf '%-12s %-28s %s\n' "$id" "${name:-}" "${settings:-(defaults)}"
+        done
+        [ "$found" = 1 ] || echo "No game profiles yet. Find a game's ID with: saintctl game find NAME"
+        ;;
+    find)
+        [ $# -ge 1 ] || die "usage: saintctl game find NAME"
+        while read -r lib; do
+            for m in "$lib"/steamapps/appmanifest_*.acf; do
+                [ -f "$m" ] || continue
+                name="$(sed -n 's/^[[:space:]]*"name"[[:space:]]*"\(.*\)"[[:space:]]*$/\1/p' "$m" | head -n 1)"
+                if printf '%s' "$name" | grep -qiF -- "$*"; then
+                    id="${m##*appmanifest_}"; id="${id%.acf}"
+                    printf '%-12s %s\n' "$id" "$name"
+                fi
+            done
+        done < <(steam_libraries)
+        ;;
+    show)
+        [ $# -eq 1 ] || die "usage: saintctl game show ID"
+        valid_id "$1"; show "$1"
+        ;;
+    set)
+        [ $# -ge 2 ] || die "usage: saintctl game set ID KEY=VALUE..."
+        id="$1"; shift
+        valid_id "$id"
+        for kv in "$@"; do check_kv "$kv"; done
+        new_profile "$id"
+        for kv in "$@"; do set_kv "$DIR/$id.conf" "${kv%%=*}" "${kv#*=}"; done
+        show "$id"
+        ;;
+    edit)
+        [ $# -eq 1 ] || die "usage: saintctl game edit ID"
+        valid_id "$1"; new_profile "$1"
+        exec "${VISUAL:-${EDITOR:-nano}}" "$DIR/$1.conf"
+        ;;
+    reset)
+        [ $# -eq 1 ] || die "usage: saintctl game reset ID"
+        valid_id "$1"; rm -f "$DIR/$1.conf"; echo "$1 is back to the defaults"
+        ;;
+    current)
+        if [ -r "$RUN/game-profile" ] && pid="$(sed -n 's/^PID=//p' "$RUN/game-profile")" && [ -n "$pid" ] && [ -d "/proc/$pid" ]; then
+            id="$(sed -n 's/^ID=//p' "$RUN/game-profile")"
+            name="$(steam_name "$id")"
+            printf 'Running: %s%s\n' "$id" "${name:+ ($name)}"
+            show "$id"
+        else
+            echo "No game started with saint-game is running."
+        fi
+        ;;
+    -h|--help|help) usage ;;
+    *) usage >&2; exit 2 ;;
+esac

@@ -1,5 +1,5 @@
 #!/bin/bash
-# summary: Switch the desktop theme: Dark Angelic, Angelic, Dusk or your own
+# summary: Switch the desktop theme: Stained Glass, Eclipse, Neon Cathedral, Astral, Dusk or your own
 #
 # saintctl theme list                       themes, * marks the current one
 # saintctl theme current                    the current theme's ID
@@ -7,16 +7,39 @@
 # saintctl theme apply [--home DIR] [--no-reload]   re-render the current theme (after editing a theme or template)
 # saintctl theme menu                       pick a theme from a menu
 # saintctl theme wallpaper                  start the wallpaper (Niri runs this at login)
+# saintctl theme light [on|off|fade on|off|preview LIGHT|set ...]   Cathedral light: the theme follows the light outside
+# saintctl theme glass [on|off]             stained-glass window animations (on by default)
+# saintctl theme season [on|off|preview SEASON]   small touches through the year (frost on the glass in winter)
 #
-# A theme is a folder with theme.conf (colors and names) and its wallpaper, in /usr/share/saintos/themes or
+# A theme is a folder with theme.conf (colors and names), its wallpaper and its emblem, in /usr/share/saintos/themes or
 # ~/.local/share/saintos/themes (yours win). The templates in /usr/share/saintos/templates turn it into config
 # files that Niri, Waybar, swaync, walker, Alacritty, hyprlock, MangoHud, btop, fastfetch and GTK read.
+#
+# Cathedral light (on by default): a theme with light-<light>.conf files (Stained Glass has them all) changes its colors
+# and wallpaper with the light outside, six times a day: dawn, morning, day, golden (the hour before sunset), dusk and
+# night. Each change fades in steps over half an hour (a quarter of the way every 10 minutes), wallpaper and colors
+# both. Sunrise and sunset come from your location, worked out offline: the city of your time zone (from the time zone
+# database) unless you set one. A timer checks every 5 minutes and redraws only when what it shows changes.
+#   saintctl theme light                       on or off, today's sunrise and sunset, the light now and next
+#   saintctl theme light on | off              off keeps the daylight colors
+#   saintctl theme light fade on | off         off changes the light at once instead of in steps
+#   saintctl theme light preview LIGHT         show dawn, morning, day, golden, dusk or night now (until the light next changes)
+#   saintctl theme light set --lat 41.88 --lon -87.63  your location (more exact than the time zone's city)
+#   saintctl theme light set --sunrise 07:00 --sunset 18:30    fixed times instead
+#   saintctl theme light set --auto            back to the time zone's city
+#
+# Seasons (on by default): a theme can have season versions of its wallpapers (wallpaper-winter.jpg,
+# wallpaper-night-winter.jpg, ...) and season-<season>.conf colors; summer is the plain theme. Stained Glass has
+# frost in winter, blossoms in spring and falling leaves in autumn. South of the equator the seasons are flipped.
+#   saintctl theme season                     on or off, the season now
+#   saintctl theme season on | off
+#   saintctl theme season preview winter|spring|summer|autumn
 set -euo pipefail
 . /usr/libexec/saintos/lib.sh
 
 SYS_THEMES=/usr/share/saintos/themes
 TEMPLATES=/usr/share/saintos/templates
-DEFAULT_THEME=dark-angelic
+DEFAULT_THEME=stained-glass
 HOME_DIR="$HOME"
 RELOAD=1
 
@@ -24,6 +47,7 @@ user_themes() { printf '%s\n' "${XDG_DATA_HOME:-$HOME_DIR/.local/share}/saintos/
 
 theme_dir() {
     local d
+    [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] || return 1   # a theme's ID is a plain folder name
     for d in "$(user_themes)/$1" "$SYS_THEMES/$1"; do
         if [ -f "$d/theme.conf" ]; then
             printf '%s\n' "$d"
@@ -57,29 +81,74 @@ theme_value() {
 
 declare -A V=()
 
-load_theme() {
-    local dir="$1" id="$2" k v r g b
-    V=()
+# read_conf FILE: its KEY=VALUE lines into V. The values end up in config files of all kinds, so a value with any
+# character outside letters, digits, spaces and # . _ , : + ( ) - is left out (themes can come from rice packs).
+read_conf() {
+    local k v re='^[-A-Za-z0-9 #._,:+()]*$'
     while IFS='=' read -r k v; do
         v="${v%\"}"
         v="${v#\"}"
-        V[$k]="$v"
-    done < <(grep -E '^[A-Z][A-Z0-9_]*=' "$dir/theme.conf")
+        if [[ "$v" =~ $re ]]; then V[$k]="$v"; else note "Left out $k from $1: it has characters a theme value can't use."; fi
+    done < <(grep -E '^[A-Z][A-Z0-9_]*=' "$1")
+}
+
+read_values() {   # read_values DIR LIGHT: theme.conf, then what that light and the season change, into V
+    V=()
+    read_conf "$1/theme.conf"
+    if [ "$2" != day ] && [ -f "$1/light-$2.conf" ]; then read_conf "$1/light-$2.conf"; fi   # Cathedral light
+    if [ "${SEASON:-none}" != none ] && [ -f "$1/season-$SEASON.conf" ]; then read_conf "$1/season-$SEASON.conf"; fi
+}
+season_wall() {   # season_wall PATH: wallpaper-night.jpg -> wallpaper-night-winter.jpg, when there is one
+    local p="$1" k
+    if [ "${SEASON:-none}" != none ]; then k="${p%.*}-$SEASON.${p##*.}"; [ -f "$k" ] && p="$k"; fi
+    printf '%s\n' "$p"
+}
+
+load_theme() {
+    local dir="$1" id="$2" k r g b i x y out wb="" hexre='^#[0-9a-fA-F]{6}$'
+    local -A A=()
+    read_values "$dir" "${PHASE:-day}"
+    if [ -n "$MIX_TO" ] && [ "$MIX_STEP" -gt 0 ]; then   # a change of light, MIX_STEP quarters of the way
+        for k in "${!V[@]}"; do A[$k]="${V[$k]}"; done
+        read_values "$dir" "$MIX_TO"
+        wb="${V[WALLPAPER]:-wallpaper.jpg}"
+        for k in "${!V[@]}"; do
+            if [[ "${A[$k]:-}" =~ $hexre ]] && [[ "${V[$k]}" =~ $hexre ]]; then   # colors: in between
+                out="#"
+                for i in 1 3 5; do
+                    x=$((16#${A[$k]:i:2})); y=$((16#${V[$k]:i:2}))
+                    printf -v out '%s%02x' "$out" $(( x + (y - x) * MIX_STEP / 4 ))
+                done
+                V[$k]="$out"
+            elif [ "$MIX_STEP" -lt 2 ] && [ -n "${A[$k]+x}" ]; then
+                V[$k]="${A[$k]}"   # names and the rest: the nearer light's
+            fi
+        done
+    fi
+    V[LIGHT]="${PHASE:-day}"
+    [ "$MIX_STEP" -lt 2 ] || V[LIGHT]="$MIX_TO"
+    V[SEASON]="${SEASON:-none}"
     for k in "${!V[@]}"; do
         if [[ "${V[$k]}" =~ ^#([0-9a-fA-F]{2})([0-9a-fA-F]{2})([0-9a-fA-F]{2})$ ]]; then
             r=$((16#${BASH_REMATCH[1]})); g=$((16#${BASH_REMATCH[2]})); b=$((16#${BASH_REMATCH[3]}))
             V[${k}_HEX]="${V[$k]#\#}"
             V[${k}_RGB]="$r, $g, $b"
             V[${k}_ANSI]="38;2;$r;$g;$b"
+            V[${k}_BG]="48;2;$r;$g;$b"
+            r=$(( r * 1000 / 255 )); g=$(( g * 1000 / 255 )); b=$(( b * 1000 / 255 ))
+            printf -v "V[${k}_GL]" 'vec3(%d.%03d, %d.%03d, %d.%03d)' $(( r / 1000 )) $(( r % 1000 )) $(( g / 1000 )) $(( g % 1000 )) $(( b / 1000 )) $(( b % 1000 ))
         fi
     done
     V[THEME_ID]="$id"
-    V[WALLPAPER_PATH]="$dir/${V[WALLPAPER]:-wallpaper.jpg}"
-    if [ "${V[MODE]:-dark}" = light ]; then
-        V[EMBLEM_PATH]=/usr/share/saintos/emblem/angelic.png
-    else
-        V[EMBLEM_PATH]=/usr/share/saintos/emblem/dark-angelic.png
+    V[WALLPAPER_PATH]="$(season_wall "$dir/${V[WALLPAPER]:-wallpaper.jpg}")"   # the lock screen's: the nearer light's
+    WALL_FROM=""; WALL_TO=""
+    if [ -n "$wb" ]; then   # the desktop's, while a change fades: the two lights' wallpapers, blended
+        WALL_FROM="$(season_wall "$dir/${A[WALLPAPER]:-wallpaper.jpg}")"; WALL_TO="$(season_wall "$dir/$wb")"
     fi
+    V[EMBLEM_PATH]="$dir/${V[EMBLEM]:-emblem.png}"
+    [ -f "${V[EMBLEM_PATH]}" ] || V[EMBLEM_PATH]="$SYS_THEMES/$DEFAULT_THEME/emblem.png"
+    V[LOCK_FRAMES_PATH]=none   # the living lock screen's frames (lock-frame), when the theme has them
+    [ -f "$dir/lock/fill-00.png" ] && V[LOCK_FRAMES_PATH]="$dir/lock"
     for k in BG FG ACCENT SECOND URGENT; do
         [ -n "${V[$k]:-}" ] || die "theme $id has no $k color"
     done
@@ -105,6 +174,21 @@ render() {
     sed -f "$SED_SCRIPT" "$tmpl" > "$tmp"
     if grep -qE '@[A-Z][A-Z0-9_]*@' "$tmp"; then
         note "Warning: $1 uses placeholders theme ${V[THEME_ID]} doesn't set: $(grep -oE '@[A-Z][A-Z0-9_]*@' "$tmp" | sort -u | tr '\n' ' ')"
+    fi
+    chmod 0644 "$tmp"
+    mv -f "$tmp" "$dest"
+}
+
+# Niri's part, with the stained-glass window animations unless they are off (saintctl theme glass off, or GLASS=off
+# in the theme). Written in one go: Niri reloads on every change to the file.
+glass_on() { [ ! -f "$HOME_DIR/.config/saintos/glass-off" ] && [ "${V[GLASS]:-on}" != off ]; }
+render_niri() {
+    local dest="$HOME_DIR/.config/niri/saintos-theme.kdl" tmp
+    mkdir -p "$(dirname "$dest")"
+    tmp="$(mktemp "$dest.XXXXXX")"
+    { sed -f "$SED_SCRIPT" "$TEMPLATES/niri.kdl"; if glass_on; then echo; sed -f "$SED_SCRIPT" "$TEMPLATES/niri-glass.kdl"; fi; } > "$tmp"
+    if grep -qE '@[A-Z][A-Z0-9_]*@' "$tmp"; then
+        note "Warning: the Niri templates use placeholders theme ${V[THEME_ID]} doesn't set: $(grep -oE '@[A-Z][A-Z0-9_]*@' "$tmp" | sort -u | tr '\n' ' ')"
     fi
     chmod 0644 "$tmp"
     mv -f "$tmp" "$dest"
@@ -139,14 +223,217 @@ render_gtk() {
     done
 }
 
+# ── Cathedral light ──────────────────────────────────────────────────────────
+PHASE=""
+LIGHTS="dawn morning day golden dusk night"
+WALL_FROM=""
+WALL_TO=""
+light_conf() { printf '%s\n' "$HOME_DIR/.config/saintos/light.conf"; }
+light_state() { printf '%s\n' "${XDG_STATE_HOME:-$HOME_DIR/.local/state}/saintos"; }
+light_get() {
+    [ -f "$(light_conf)" ] || return 0
+    sed -n "s/^$1=//p" "$(light_conf)" | tail -n 1
+}
+light_put() {   # light_put KEY [VALUE]: set, or remove without a value
+    local f; f="$(light_conf)"
+    mkdir -p "$(dirname "$f")"; touch "$f"
+    sed -i "/^$1=/d" "$f"
+    [ $# -lt 2 ] || printf '%s=%s\n' "$1" "$2" >> "$f"
+}
+light_on() { [ "$(light_get LIGHT)" != off ]; }
+has_lights() { ls "$1"/light-*.conf >/dev/null 2>&1; }
+hm() { printf '%02d:%02d' $(( ($1 % 1440 + 1440) % 1440 / 60 )) $(( ($1 % 1440 + 1440) % 1440 % 60 )); }
+to_min() { [[ "$1" =~ ^([01][0-9]|2[0-3]):([0-5][0-9])$ ]] && echo $(( 10#${BASH_REMATCH[1]} * 60 + 10#${BASH_REMATCH[2]} )); }
+
+light_tz() {
+    local tz
+    tz="$(timedatectl show -p Timezone --value 2>/dev/null || true)"
+    [ -n "$tz" ] || tz="$(readlink /etc/localtime 2>/dev/null | sed -n 's|.*/zoneinfo/||p')"
+    printf '%s\n' "$tz"
+}
+
+# light_sun: "RISE SET SOURCE..." in minutes after local midnight, or "night ..." / "day ..." where the sun doesn't
+# rise or set today (far north or south).
+light_sun() {
+    local r s spec="" src="" tz out
+    r="$(to_min "$(light_get SUNRISE)" || true)"; s="$(to_min "$(light_get SUNSET)" || true)"
+    if [ -n "$r" ] && [ -n "$s" ]; then echo "$r $s your times"; return 0; fi
+    if [ -n "$(light_get LAT)" ] && [ -n "$(light_get LON)" ]; then
+        spec="$(light_get LAT) $(light_get LON)"; src="your location"
+    else
+        tz="$(light_tz)"
+        if [ -n "$tz" ] && [ -f /usr/share/zoneinfo/zone1970.tab ]; then
+            spec="$(awk -F'\t' -v tz="$tz" '$3 == tz { print $2; exit }' /usr/share/zoneinfo/zone1970.tab)"
+            src="time zone ${tz}"
+        fi
+    fi
+    if [ -n "$spec" ] && out="$(python3 - "$spec" <<'PY'
+# Sunrise and sunset today (NOAA's formulas), for "LAT LON" or a time zone city's ISO 6709 "+DDMM-DDDMM".
+import datetime, math, re, sys
+spec = sys.argv[1].strip()
+m = re.fullmatch(r"([+-])(\d\d)(\d\d)(\d\d)?([+-])(\d\d\d)(\d\d)(\d\d)?", spec)
+if m:
+    a, d1, m1, s1, b, d2, m2, s2 = m.groups()
+    lat = (int(d1) + int(m1) / 60 + int(s1 or 0) / 3600) * (1 if a == "+" else -1)
+    lon = (int(d2) + int(m2) / 60 + int(s2 or 0) / 3600) * (1 if b == "+" else -1)
+else:
+    lat, lon = (float(v) for v in spec.split())
+now = datetime.datetime.now().astimezone()
+off = now.utcoffset().total_seconds() / 60
+g = 2 * math.pi / 365 * (now.timetuple().tm_yday - 1)
+eq = 229.18 * (0.000075 + 0.001868 * math.cos(g) - 0.032077 * math.sin(g) - 0.014615 * math.cos(2 * g) - 0.040849 * math.sin(2 * g))
+de = (0.006918 - 0.399912 * math.cos(g) + 0.070257 * math.sin(g) - 0.006758 * math.cos(2 * g)
+      + 0.000907 * math.sin(2 * g) - 0.002697 * math.cos(3 * g) + 0.00148 * math.sin(3 * g))
+la = math.radians(lat)
+c = math.cos(math.radians(90.833)) / (math.cos(la) * math.cos(de)) - math.tan(la) * math.tan(de)
+if c > 1:
+    print("night"); sys.exit()
+if c < -1:
+    print("day"); sys.exit()
+ha = math.degrees(math.acos(c))
+print(round((720 - 4 * (lon + ha) - eq + off) % 1440), round((720 - 4 * (lon - ha) - eq + off) % 1440))
+PY
+)"; then
+        echo "$out $src"; return 0
+    fi
+    echo "420 1140 default times, no location"   # 07:00 to 19:00
+}
+
+# light_times: the six lights and the minute each starts today ("dawn 405 morning 450 ..."), or "night" or "day" where
+# the sun doesn't rise or set today.
+light_times() {
+    local sun rise sset mid t1 t2 t3 t4
+    sun="$(light_sun)"
+    case "$sun" in night*) echo night; return ;; day*) echo day; return ;; esac
+    read -r rise sset _ <<< "$sun"
+    mid=$(( (rise + sset) / 2 ))
+    t1=$(( rise + 15 )); t2=$(( rise + 75 )); t3=$(( sset - 75 )); t4=$(( sset - 15 ))
+    # Short winter days: the morning and evening lights meet at noon, and day can be skipped.
+    [ "$t1" -le "$mid" ] || t1=$mid; [ "$t2" -le "$mid" ] || t2=$mid
+    [ "$t3" -ge "$mid" ] || t3=$mid; [ "$t4" -ge "$mid" ] || t4=$mid
+    echo "dawn $(( rise - 30 )) morning $t1 day $t2 golden $t3 dusk $t4 night $(( sset + 40 ))"
+}
+light_minute() { echo $(( 10#$(date +%H) * 60 + 10#$(date +%M) )); }
+
+# light_now [TIMES]: the light outside now, and the minute the next one starts (or -1).
+light_now() {
+    local t="${1:-}" now i cur=night next="" a
+    [ -n "$t" ] || t="$(light_times)"
+    case "$t" in night|day) echo "$t -1"; return ;; esac
+    read -ra a <<< "$t"
+    now="$(light_minute)"
+    for (( i = 0; i < ${#a[@]}; i += 2 )); do
+        if [ "$now" -ge "${a[i+1]}" ]; then cur="${a[i]}"; elif [ -z "$next" ]; then next="${a[i+1]}"; fi
+    done
+    echo "$cur ${next:-${a[1]}}"
+}
+
+# light_show: what to show now. PHASE is the light outside; while a change of light fades, PHASE is the light it fades
+# from, MIX_TO the one it fades to and MIX_STEP how far it has got (1, 2 or 3 quarters). Each change fades from
+# FADE_HALF minutes before its time to FADE_HALF after (less where a light is short).
+FADE_HALF=15
+MIX_TO=""
+MIX_STEP=0
+light_show() {
+    local t now a i n p nx lp ln h d
+    local -a nm=() st=()
+    MIX_TO=""; MIX_STEP=0
+    if ! light_on; then PHASE=day; return 0; fi
+    t="$(light_times)"
+    case "$t" in night|day) PHASE="$t"; return 0 ;; esac
+    PHASE="$(light_now "$t" | cut -d' ' -f1)"
+    [ "$(light_get FADE)" != off ] || return 0
+    read -ra a <<< "$t"
+    now="$(light_minute)"
+    for (( i = 0; i < ${#a[@]}; i += 2 )); do   # the lights that have time today
+        nx="${a[i+3]:-$(( a[1] + 1440 ))}"
+        [ "$nx" -gt "${a[i+1]}" ] || continue
+        nm+=("${a[i]}"); st+=("${a[i+1]}")
+    done
+    n=${#nm[@]}
+    for (( i = 0; i < n; i++ )); do
+        p=$(( (i + n - 1) % n ))
+        lp=$(( (st[i] - st[p] + 1440) % 1440 )); ln=$(( (st[(i + 1) % n] - st[i] + 1440) % 1440 ))
+        h=$FADE_HALF; [ $(( lp / 2 )) -ge "$h" ] || h=$(( lp / 2 )); [ $(( ln / 2 )) -ge "$h" ] || h=$(( ln / 2 ))
+        [ "$h" -ge 3 ] || continue
+        d=$(( ((now - st[i]) % 1440 + 1440 + 720) % 1440 - 720 ))   # minutes since this light's time
+        if [ "$d" -ge $(( -h )) ] && [ "$d" -lt "$h" ]; then
+            PHASE="${nm[p]}"; MIX_TO="${nm[i]}"; MIX_STEP=$(( 1 + 3 * (d + h) / (2 * h) ))
+            return 0
+        fi
+    done
+}
+light_label() {   # what is shown, in words
+    if [ "$MIX_STEP" -gt 0 ]; then echo "$PHASE, fading to $MIX_TO ($(( MIX_STEP * 25 ))%)"; else echo "$PHASE"; fi
+}
+
+# mix_wallpaper FROM TO QUARTERS ID: FROM blended QUARTERS/4 of the way to TO, made with ImageMagick once and kept in
+# the cache for two days; prints its path, or the nearer of the two when it can't be made.
+light_cache() { printf '%s\n' "${XDG_CACHE_HOME:-$HOME_DIR/.cache}/saintos/light"; }
+mix_wallpaper() {
+    local a="$1" b="$2" q="$3" id="$4" out tmp="" size
+    if [ "$a" = "$b" ]; then printf '%s\n' "$a"; return 0; fi
+    out="$(light_cache)/$id-$(basename "${a%.*}")--$(basename "${b%.*}")-$(( q * 25 )).jpg"
+    if [ -s "$out" ] && [ "$out" -nt "$a" ] && [ "$out" -nt "$b" ]; then
+        touch "$out"
+    elif command -v magick >/dev/null 2>&1 && mkdir -p "$(light_cache)" \
+        && size="$(magick identify -format '%wx%h' "$a" 2>/dev/null)" \
+        && tmp="$(mktemp -p "$(light_cache)" --suffix=.jpg .mix-XXXXXX)" \
+        && nice -n 10 magick "$a" \( "$b" -resize "${size}!" \) -compose blend -define compose:args=$(( q * 25 )) \
+            -composite -quality 90 "$tmp" 2>/dev/null; then
+        mv -f "$tmp" "$out"
+    else
+        [ -z "$tmp" ] || rm -f "$tmp"
+        if [ "$q" -ge 2 ]; then printf '%s\n' "$b"; else printf '%s\n' "$a"; fi
+        return 0
+    fi
+    find "$(light_cache)" -name '*.jpg' -mtime +1 -delete 2>/dev/null || true
+    printf '%s\n' "$out"
+}
+
+# ── Seasons ──────────────────────────────────────────────────────────────────
+SEASON=""
+SEASON_NAMES="winter spring summer autumn"
+has_seasons() {
+    local x
+    for x in $SEASON_NAMES; do
+        compgen -G "$1/*-$x.*" >/dev/null && return 0
+    done
+    return 1
+}
+season_south() {   # south of the equator: your latitude, or the time zone's city
+    local lat tz spec
+    lat="$(light_get LAT)"
+    if [ -n "$lat" ]; then [[ "$lat" == -* ]]; return; fi
+    tz="$(light_tz)"
+    [ -n "$tz" ] && [ -f /usr/share/zoneinfo/zone1970.tab ] || return 1
+    spec="$(awk -F'\t' -v tz="$tz" '$3 == tz { print $2; exit }' /usr/share/zoneinfo/zone1970.tab)"
+    [[ "$spec" == -* ]]
+}
+season_of_date() {
+    local m
+    m=$(( 10#$(date +%m) ))
+    if season_south; then m=$(( (m + 5) % 12 + 1 )); fi
+    case $m in 12|1|2) echo winter ;; 3|4|5) echo spring ;; 6|7|8) echo summer ;; *) echo autumn ;; esac
+}
+season_now() { if [ "$(light_get SEASONS)" = off ]; then echo none; else season_of_date; fi; }
+# What the theme shows: the light (or the fade) and the season ("night winter", "golden>dusk:2 winter"); the timer
+# redraws only when this changes.
+light_key() {
+    if [ "$MIX_STEP" -gt 0 ]; then printf '%s>%s:%s %s\n' "$PHASE" "$MIX_TO" "$MIX_STEP" "$SEASON"
+    else printf '%s %s\n' "$PHASE" "$SEASON"; fi
+}
+
 write_theme() {
     local id="$1" dir c="$HOME_DIR/.config"
     dir="$(theme_dir "$id")" || die "no theme '$id' (see: saintctl theme list)"
+    [ -n "$PHASE" ] || light_show
+    [ -n "$SEASON" ] || SEASON="$(season_now)"
     load_theme "$dir" "$id"
     make_sed_script
     trap 'rm -f "$SED_SCRIPT"' EXIT
 
-    render niri.kdl "$c/niri/saintos-theme.kdl"
+    render_niri
     render colors.css "$c/waybar/saintos-colors.css"
     render colors.css "$c/swaync/saintos-colors.css"
     render colors.css "$c/walker/themes/saintos/saintos-colors.css"
@@ -155,22 +442,53 @@ write_theme() {
     render btop.theme "$c/btop/themes/saintos.theme"
     render fastfetch.jsonc "$c/fastfetch/config.jsonc"
     render fuzzel.ini "$c/fuzzel/saintos-colors.ini"
+    render rgb-colors "$c/saintos/rgb-colors"
     render_mangohud
     render_gtk
 
-    mkdir -p "$c/saintos"
+    mkdir -p "$c/saintos" "$(light_state)"
     printf '%s\n' "$id" > "$c/saintos/theme"
-    ln -sfn "${V[WALLPAPER_PATH]}" "$c/saintos/wallpaper"
+    local shown="${V[WALLPAPER_PATH]}"
+    [ -z "$WALL_FROM" ] || shown="$(mix_wallpaper "$WALL_FROM" "$WALL_TO" "$MIX_STEP" "$id")"
+    ln -sfn "$shown" "$c/saintos/wallpaper"
+    printf '%s\n' "${V[LIGHT]}" > "$(light_state)/light-shown"
+    light_label > "$(light_state)/light-label"
+    light_key > "$(light_state)/light-drawn"
+    printf '%s\n' "$SEASON" > "$(light_state)/season-shown"
+    # RGB lights follow (saintctl rgb), in the background: finding the devices takes a few seconds.
+    if [ -f "$c/saintos/rgb-on" ] && [ "$HOME_DIR" = "$HOME" ]; then
+        setsid -f /usr/libexec/saintos/cmd/rgb apply >/dev/null 2>&1 || true
+    fi
 }
 
-start_wallpaper() {
-    local wp="$HOME_DIR/.config/saintos/wallpaper"
+start_wallpaper() {   # start_wallpaper [SECONDS]: with awww, fade to the new picture over SECONDS (default: at once)
+    local wp="$HOME_DIR/.config/saintos/wallpaper" saved old i fade="${1:-0}"
+    # A theme that an update removed: move to the default, so the lock screen and colors don't point at missing files.
+    saved="$(cat "$HOME_DIR/.config/saintos/theme" 2>/dev/null || true)"
+    if [ -n "$saved" ] && ! theme_dir "$saved" >/dev/null; then
+        note "Theme $saved is gone; switching to $DEFAULT_THEME."
+        ( write_theme "$DEFAULT_THEME" ) || true
+    fi
     [ -e "$wp" ] || wp="$SYS_THEMES/$DEFAULT_THEME/wallpaper.jpg"
-    pkill -x -u "$(id -u)" swaybg 2>/dev/null || true
+    if command -v awww >/dev/null 2>&1 && command -v awww-daemon >/dev/null 2>&1; then
+        if ! awww query >/dev/null 2>&1; then
+            setsid -f awww-daemon >/dev/null 2>&1
+            for i in $(seq 1 30); do awww query >/dev/null 2>&1 && break; sleep 0.1; done
+        fi
+        if [ "$fade" = 0 ]; then set -- --transition-type simple --transition-step 255
+        else set -- --transition-type fade --transition-duration "$fade" --transition-fps 60; fi
+        if awww img "$@" "$(readlink -f "$wp")" >/dev/null 2>&1 || awww img "$(readlink -f "$wp")" >/dev/null 2>&1; then
+            pkill -x -u "$(id -u)" swaybg 2>/dev/null || true
+            return 0
+        fi
+    fi
+    # swaybg: the new one first, then the old one away, so there's no empty background in between.
+    old="$(pgrep -x -u "$(id -u)" swaybg || true)"
     setsid -f swaybg -m fill -i "$(readlink -f "$wp")" >/dev/null 2>&1
+    if [ -n "$old" ]; then sleep 0.8; kill $old 2>/dev/null || true; fi
 }
 
-reload_desktop() {
+reload_desktop() {   # reload_desktop [quiet]: quiet (a change of light) skips the notification and the launcher restart
     [ -n "${WAYLAND_DISPLAY:-}" ] || return 0
     local scheme=prefer-dark
     [ "${V[MODE]:-dark}" = light ] && scheme=prefer-light
@@ -184,12 +502,12 @@ reload_desktop() {
     fi
     pkill -USR2 -x -u "$(id -u)" waybar 2>/dev/null || true
     command -v swaync-client >/dev/null 2>&1 && swaync-client --reload-css >/dev/null 2>&1 || true
-    if pgrep -x -u "$(id -u)" walker >/dev/null 2>&1; then
+    if [ "${1:-}" != quiet ] && pgrep -x -u "$(id -u)" walker >/dev/null 2>&1; then
         pkill -x -u "$(id -u)" walker 2>/dev/null || true
         setsid -f walker --gapplication-service >/dev/null 2>&1 || true
     fi
-    start_wallpaper
-    saint_notify "Theme: ${V[THEME_NAME]:-${V[THEME_ID]}}" "Some apps pick it up when you reopen them."
+    if [ "${1:-}" = quiet ]; then start_wallpaper 3; else start_wallpaper 1; fi
+    [ "${1:-}" = quiet ] || saint_notify "Theme: ${V[THEME_NAME]:-${V[THEME_ID]}}" "Some apps pick it up when you reopen them."
 }
 
 parse_opts() {
@@ -203,7 +521,7 @@ parse_opts() {
 }
 
 usage() {
-    sed -n '3,9p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '3,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'
 }
 
 cmd="${1:-list}"
@@ -238,7 +556,118 @@ case "$cmd" in
         id="${choice##*(}"; id="${id%)}"
         exec "$0" set "$id"
         ;;
-    wallpaper) start_wallpaper ;;
+    wallpaper)   # at login: the light outside and the season now, then the wallpaper
+        dir="$(theme_dir "$(current_id)")" || dir=""
+        if [ -n "$dir" ] && { has_lights "$dir" || has_seasons "$dir"; }; then
+            light_show; SEASON="$(season_now)"
+            if [ "$(light_key)" != "$(cat "$(light_state)/light-drawn" 2>/dev/null || true)" ] \
+                || [ ! -e "$HOME_DIR/.config/saintos/wallpaper" ]; then
+                ( write_theme "$(current_id)" ) || true
+            fi
+            mkdir -p "$(light_state)"; light_key > "$(light_state)/light-seen"
+        fi
+        start_wallpaper
+        ;;
+    light)
+        sub="${1:-status}"; shift || true
+        case "$sub" in
+            status)
+                dir="$(theme_dir "$(current_id)")"
+                if ! light_on; then echo "Cathedral light: off (saintctl theme light on)"
+                else echo "Cathedral light: on"; fi
+                has_lights "$dir" || echo "  $(theme_value "$dir" THEME_NAME) has no light-*.conf files, so it looks the same all day."
+                sun="$(light_sun)"
+                case "$sun" in
+                    night*|day*) echo "sun today: doesn't $( [ "${sun%% *}" = night ] && echo rise || echo set ) (${sun#* })" ;;
+                    *) read -r rise sset src <<< "$sun"
+                       echo "sun today: rises $(hm "$rise"), sets $(hm "$sset") ($src)"
+                       read -ra a <<< "$(light_times)"
+                       line=""; for (( i = 0; i < ${#a[@]}; i += 2 )); do line+="${line:+, }${a[i]} $(hm "${a[i+1]}")"; done
+                       echo "lights:    $line" ;;
+                esac
+                echo "fades:     $( [ "$(light_get FADE)" = off ] && echo "off (saintctl theme light fade on)" || echo "on, over half an hour")"
+                read -r now next <<< "$(light_now)"
+                echo "outside:   ${now}$( [ "$next" != -1 ] && echo " until $(hm "$next")")"
+                echo "shown:     $(cat "$(light_state)/light-label" 2>/dev/null || cat "$(light_state)/light-shown" 2>/dev/null || echo day)"
+                echo "timer:     $(systemctl --user is-active saintos-light.timer 2>/dev/null || true)"
+                ;;
+            on|off)
+                light_put LIGHT "$sub"
+                light_show; write_theme "$(current_id)"; reload_desktop quiet
+                light_key > "$(light_state)/light-seen"
+                echo "Cathedral light $sub. Now: $(light_label)."
+                ;;
+            fade)
+                case "${1:-}" in on) light_put FADE ;; off) light_put FADE off ;; *) die "saintctl theme light fade on|off" ;; esac
+                echo "Fades $1."
+                exec "$0" light tick --force
+                ;;
+            preview)
+                case " $LIGHTS " in *" ${1:-x} "*) ;; *) die "saintctl theme light preview dawn|morning|day|golden|dusk|night" ;; esac
+                PHASE="$1"; write_theme "$(current_id)"; reload_desktop quiet
+                echo "Showing $PHASE until the light outside next changes (saintctl theme light shows when)."
+                ;;
+            set)
+                [ $# -gt 0 ] || die "saintctl theme light set --lat N --lon N | --sunrise HH:MM --sunset HH:MM | --auto"
+                while [ $# -gt 0 ]; do
+                    case "$1" in
+                        --lat|--lon)
+                            [[ "${2:-}" =~ ^-?[0-9]{1,3}(\.[0-9]+)?$ ]] || die "$1 needs a number in degrees, like 41.88 or -87.63"
+                            k="${1#--}"; light_put "${k^^}" "$2"; shift 2 ;;
+                        --sunrise|--sunset)
+                            to_min "${2:-}" >/dev/null || die "$1 needs a time like 07:00"
+                            k="${1#--}"; light_put "${k^^}" "$2"; shift 2 ;;
+                        --auto) light_put LAT; light_put LON; light_put SUNRISE; light_put SUNSET; shift ;;
+                        *) die "unknown option $1" ;;
+                    esac
+                done
+                exec "$0" light tick --force
+                ;;
+            tick)   # saintos-light.timer, every 5 minutes: redraw only when the light, a fade's step or the season changes
+                [ -f "${XDG_RUNTIME_DIR:-/tmp}/saintos/sanctuary" ] && exit 0   # Sanctuary holds it; leaving catches up
+                dir="$(theme_dir "$(current_id)")" || exit 0
+                has_lights "$dir" || has_seasons "$dir" || exit 0
+                light_show; SEASON="$(season_now)"
+                has_lights "$dir" || { PHASE=day; MIX_TO=""; MIX_STEP=0; }
+                [ "${1:-}" = --force ] || [ "$(light_key)" != "$(cat "$(light_state)/light-seen" 2>/dev/null || true)" ] || exit 0
+                mkdir -p "$(light_state)"; light_key > "$(light_state)/light-seen"
+                write_theme "$(current_id)"; reload_desktop quiet
+                ;;
+            *) die "saintctl theme light [on|off|preview LIGHT|set ...]  (saintctl theme --help)" ;;
+        esac
+        ;;
+    season)
+        case "${1:-status}" in
+            status)
+                dir="$(theme_dir "$(current_id)")"
+                if [ "$(light_get SEASONS)" = off ]; then echo "Seasons: off (saintctl theme season on)"; else echo "Seasons: on"; fi
+                echo "season now: $(season_of_date) ($(season_south && echo "south" || echo "north") of the equator)"
+                echo "shown:      $(cat "$(light_state)/season-shown" 2>/dev/null || echo none)"
+                has_seasons "$dir" || echo "  $(theme_value "$dir" THEME_NAME) has no season art, so it looks the same all year."
+                ;;
+            on|off)
+                if [ "$1" = on ]; then light_put SEASONS; else light_put SEASONS off; fi
+                light_show; SEASON="$(season_now)"
+                write_theme "$(current_id)"; reload_desktop quiet
+                mkdir -p "$(light_state)"; light_key > "$(light_state)/light-seen"
+                echo "Seasons $1. Now: $SEASON."
+                ;;
+            preview)
+                case " $SEASON_NAMES " in *" ${2:-x} "*) ;; *) die "saintctl theme season preview winter|spring|summer|autumn" ;; esac
+                SEASON="$2"; write_theme "$(current_id)"; reload_desktop quiet
+                echo "Showing $2 until the light outside or the season changes."
+                ;;
+            *) die "saintctl theme season [on|off|preview SEASON]" ;;
+        esac
+        ;;
+    glass)
+        case "${1:-status}" in
+            status) if [ -f "$HOME_DIR/.config/saintos/glass-off" ]; then echo "Stained-glass window animations: off"; else echo "Stained-glass window animations: on"; fi ;;
+            on) rm -f "$HOME_DIR/.config/saintos/glass-off"; write_theme "$(current_id)"; echo "Stained-glass window animations on." ;;
+            off) mkdir -p "$HOME_DIR/.config/saintos"; touch "$HOME_DIR/.config/saintos/glass-off"; write_theme "$(current_id)"; echo "Stained-glass window animations off (Niri's own)." ;;
+            *) die "saintctl theme glass [on|off]" ;;
+        esac
+        ;;
     -h|--help|help) usage ;;
     *) usage >&2; exit 2 ;;
 esac

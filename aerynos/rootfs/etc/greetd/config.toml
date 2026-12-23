@@ -4,9 +4,9 @@
 vt = 1
 
 [default_session]
-command = "agreety --cmd niri-session"
+command = "agreety --cmd /usr/libexec/saintos/niri-session"
 user = "greeter"
 
 [initial_session]
-command = "niri-session"
+command = "/usr/libexec/saintos/niri-session"
 user = "live"

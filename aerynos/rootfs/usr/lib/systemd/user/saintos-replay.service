@@ -1,0 +1,12 @@
+[Unit]
+Description=SaintOS instant replay: the last minute kept in memory (saintctl replay)
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=/usr/libexec/saintos/replay-run
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=graphical-session.target

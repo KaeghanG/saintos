@@ -5,7 +5,7 @@
     "spacing": 4,
     "modules-left": ["niri/workspaces", "niri/window"],
     "modules-center": ["clock"],
-    "modules-right": ["tray", "custom/updates", "custom/nightlight", "bluetooth", "pulseaudio", "network", "cpu", "memory", "battery", "custom/saintos", "custom/notifications"],
+    "modules-right": ["tray", "custom/updates", "custom/nightlight", "bluetooth", "pulseaudio", "network", "custom/dgpu", "cpu", "memory", "battery", "custom/saintos", "custom/notifications"],
 
     "niri/workspaces": { "format": "{index}" },
     "niri/window": { "max-length": 60 },
@@ -43,6 +43,14 @@
         "interval": 900,
         "signal": 10,
         "on-click": "alacritty --hold -e saintctl update"
+    },
+    // Laptops with two GPUs: an icon while the discrete GPU is awake (costs battery); the tooltip says what holds it.
+    // Hidden while it sleeps and on PCs with one GPU. Reads the kernel's view only, so it never wakes the GPU.
+    "custom/dgpu": {
+        "exec": "/usr/libexec/saintos/cmd/gpu waybar",
+        "return-type": "json",
+        "interval": 5,
+        "on-click": "alacritty --class saintos-float --hold -e saintctl gpu"
     },
     // Night light (warmer screen in the evening). Click to switch it on or off.
     "custom/nightlight": {

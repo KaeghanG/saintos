@@ -1,0 +1,4 @@
+# SaintOS (saintctl battery): plugged in or unplugged -> switch modes in the logged-in sessions; a battery showing up
+# at boot -> its charge limit.
+SUBSYSTEM=="power_supply", ACTION=="change", ATTR{type}!="Battery", RUN+="/usr/bin/systemctl start --no-block saintos-power-change.service"
+SUBSYSTEM=="power_supply", ACTION=="add", KERNEL=="BAT*", RUN+="/usr/libexec/saintos/battery-limit-apply"

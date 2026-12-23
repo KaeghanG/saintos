@@ -1,0 +1,41 @@
+#!/bin/bash
+# summary: Instant replay: the last minute of your screen kept in memory, saved with one key (Super+Alt+R)
+#
+# saintctl replay                 on or off, and where the clips go
+# saintctl replay on [SECONDS]    keep the last 60 seconds (or 10-300) ready, now and at every login
+# saintctl replay off
+# saintctl replay save            save it now (Super+Alt+R); the clip lands in ~/Videos/Replays
+#
+# gpu-screen-recorder keeps the last minute in RAM, encoded on the GPU (NVENC, VA-API), so games lose next to no FPS
+# and nothing is written to disk until you save. Off by default. The first time it starts, Niri asks which screen to
+# record. Desktop sound is included; the microphone is not.
+set -uo pipefail
+. /usr/libexec/saintos/lib.sh
+
+CONF="$HOME/.config/saintos/replay-seconds"
+case "${1:-status}" in
+    status)
+        if systemctl --user is-active -q saintos-replay.service; then echo "Instant replay: on, the last $(cat "$CONF" 2>/dev/null || echo 60) s (Super+Alt+R saves)"
+        elif systemctl --user is-enabled -q saintos-replay.service 2>/dev/null; then echo "Instant replay: on, but not running (journalctl --user -u saintos-replay)"
+        else echo "Instant replay: off (saintctl replay on)"; fi
+        echo "Clips go to: $(xdg-user-dir VIDEOS 2>/dev/null || echo "$HOME/Videos")/Replays"
+        ;;
+    on)
+        command -v gpu-screen-recorder >/dev/null 2>&1 || die "gpu-screen-recorder isn't installed"
+        s="${2:-60}"; [[ "$s" =~ ^[0-9]+$ ]] && [ "$s" -ge 10 ] && [ "$s" -le 300 ] || die "saintctl replay on [10-300 seconds]"
+        mkdir -p "$(dirname "$CONF")"; printf '%s\n' "$s" > "$CONF"
+        systemctl --user enable saintos-replay.service >/dev/null 2>&1
+        systemctl --user restart saintos-replay.service
+        echo "Instant replay on: the last $s seconds, saved with Super+Alt+R."
+        ;;
+    off)
+        systemctl --user disable --now saintos-replay.service >/dev/null 2>&1
+        echo "Instant replay off."
+        ;;
+    save)
+        if pkill -USR1 -x -u "$(id -u)" gpu-screen-reco 2>/dev/null || pkill -USR1 -x -u "$(id -u)" gpu-screen-recorder 2>/dev/null; then :
+        else saint_notify "Instant replay is off" "saintctl replay on keeps the last minute ready."; fi
+        ;;
+    -h|--help|help) sed -n '3,/^set -uo/p' "$0" | sed '$d; s/^# \{0,1\}//' ;;
+    *) die "saintctl replay [status|on [SECONDS]|off|save]" ;;
+esac

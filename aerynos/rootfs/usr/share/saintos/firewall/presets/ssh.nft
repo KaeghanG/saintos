@@ -1,0 +1,3 @@
+# SSH: log in to this PC from another one (from your network only)
+add rule inet saintos allow ip saddr @lan4 tcp dport 22 accept
+add rule inet saintos allow ip6 saddr @lan6 tcp dport 22 accept

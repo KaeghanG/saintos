@@ -1,0 +1,235 @@
+#!/bin/bash
+# summary: Auto-tune a game: try each CPU scheduler while you play, keep the fastest
+#
+# saintctl tune STEAM_APP_ID [options]     start the Steam game and tune it (saintctl game find NAME gives the ID)
+# saintctl tune [options] -- COMMAND...    tune any other game (tune starts it through saint-game)
+# saintctl tune results [ID]               the last results (all games, or one)
+#
+# Options:
+#   --scheds flash,lavd,bpfland,eevdf    what to compare (any of flash lavd bpfland cosmos p2dq rusty eevdf)
+#   --window 30     seconds each one runs per round        --rounds 3   rounds through the list
+#   --warmup 60     seconds to get into the game first     --save       keep the winner without asking
+#
+# How it works: MangoHud logs every frame. While the game runs, tune switches the CPU scheduler every window,
+# round after round in a rotating order, so each one sees the same scenes, heat and clocks. Stay somewhere you
+# can repeat: a built-in benchmark on loop, or a busy spot in the game. When a notification says it's done, quit
+# the game; tune reads the log, shows average FPS and 1% / 0.1% lows per scheduler, and saves the winner in the
+# game's profile (saintctl game) only when it beats the usual scheduler by more than the noise.
+set -euo pipefail
+. /usr/libexec/saintos/lib.sh
+
+RUN="${XDG_RUNTIME_DIR:-/tmp}/saintos"
+BASE="${XDG_DATA_HOME:-$HOME/.local/share}/saintos/tune"
+SCHEDS="flash,lavd,bpfland,eevdf"
+WINDOW=30 ROUNDS=3 WARMUP=60 SAVE=0 SETTLE=3
+
+usage() { sed -n '3,18p' "$0" | sed 's/^# \{0,1\}//'; }
+helper() {
+    if [ "$(id -u)" -eq 0 ]; then /usr/libexec/saintos/saintctl-helper "$@"; else pkexec /usr/libexec/saintos/saintctl-helper "$@"; fi
+}
+set_sched() {
+    if [ "$1" = eevdf ]; then helper sched-off; else helper sched-run "$1" performance; fi
+}
+now() { date +%s.%N; }
+
+# ── results ────────────────────────────────────────────────────────────────
+if [ "${1:-}" = results ]; then
+    shopt -s nullglob
+    files=("$BASE"/"${2:-}"*/result.txt)
+    [ "${#files[@]}" -gt 0 ] || { echo "No tuning results yet."; exit 0; }
+    for f in "${files[@]}"; do printf '── %s\n' "$(basename "$(dirname "$f")")"; cat "$f"; echo; done
+    exit 0
+fi
+case "${1:-}" in -h|--help|help|"") usage; [ -n "${1:-}" ]; exit $? ;; esac
+
+id="" cmd=()
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --scheds) SCHEDS="${2:?}"; shift 2 ;;
+        --window) WINDOW="${2:?}"; shift 2 ;;
+        --rounds) ROUNDS="${2:?}"; shift 2 ;;
+        --warmup) WARMUP="${2:?}"; shift 2 ;;
+        --save) SAVE=1; shift ;;
+        --) shift; cmd=("$@"); break ;;
+        -*) die "unknown option $1 (see saintctl tune --help)" ;;
+        *) [ -z "$id" ] || die "one game at a time"; id="$1"; shift ;;
+    esac
+done
+for v in WINDOW ROUNDS WARMUP; do [[ "${!v}" =~ ^[0-9]+$ ]] || die "--${v,,} takes a number of seconds/rounds"; done
+[ "$WINDOW" -ge 10 ] || die "--window needs at least 10 seconds"
+[ "$ROUNDS" -ge 1 ] || die "--rounds needs at least 1"
+IFS=, read -r -a sched_list <<< "$SCHEDS"
+[ "${#sched_list[@]}" -ge 2 ] || die "compare at least two schedulers"
+for s in "${sched_list[@]}"; do
+    [[ "$s" =~ ^(flash|lavd|bpfland|cosmos|p2dq|rusty|eevdf)$ ]] || die "unknown scheduler $s"
+    [ "$s" = eevdf ] || [ -x "/usr/bin/scx_$s" ] || die "scx_$s isn't installed"
+done
+if [ "${#cmd[@]}" -gt 0 ]; then
+    [ -z "$id" ] || die "give a Steam app ID or a command after --, not both"
+    id="$(basename -- "${cmd[0]}" | tr -c 'A-Za-z0-9._-' '_')"
+elif [[ ! "$id" =~ ^[0-9]+$ ]]; then
+    die "give a Steam app ID (saintctl game find NAME) or a command: saintctl tune -- ./game"
+fi
+[ -e /sys/kernel/sched_ext/state ] || die "this kernel has no sched_ext, so there are no schedulers to compare"
+command -v mangohud >/dev/null 2>&1 || die "tuning needs MangoHud (sudo moss pkg add mangohud)"
+command -v python3 >/dev/null 2>&1 || die "tuning needs python3"
+[ ! -e "$RUN/tune" ] || die "a tuning run is already going (or crashed: rm $RUN/tune)"
+
+dir="$BASE/$id-$(date +%Y%m%d-%H%M%S)"
+mkdir -p "$dir" "$RUN"
+printf 'LOG_DIR=%s\nID=%s\n' "$dir" "$id" > "$RUN/tune"
+cleanup() { rm -f "$RUN/tune"; }
+trap cleanup EXIT
+
+total=$(( ${#sched_list[@]} * ROUNDS * (WINDOW + SETTLE) ))
+printf 'Tuning %s: %s, %d rounds of %d s each, after %d s to get into the game (about %d min).\n' \
+    "$id" "${SCHEDS//,/, }" "$ROUNDS" "$WINDOW" "$WARMUP" $(( (WARMUP + total) / 60 + 1 ))
+
+# ── start the game and wait for saint-game to report it ─────────────────────
+started="$(date +%s)"
+if [ "${#cmd[@]}" -gt 0 ]; then
+    setsid -f saint-game "${cmd[@]}" >/dev/null 2>&1
+else
+    command -v steam >/dev/null 2>&1 || die "Steam isn't installed"
+    setsid -f steam "steam://rungameid/$id" >/dev/null 2>&1
+fi
+echo "Waiting for the game to start..."
+pid=""
+for _ in $(seq 1 300); do
+    if [ -r "$RUN/game-profile" ] && [ "$(stat -c %Y "$RUN/game-profile")" -ge "$started" ] \
+        && [ "$(sed -n 's/^ID=//p' "$RUN/game-profile")" = "$id" ]; then
+        pid="$(sed -n 's/^PID=//p' "$RUN/game-profile")"
+        break
+    fi
+    sleep 1
+done
+[ -n "$pid" ] || die "the game didn't start through saint-game within 5 minutes (Steam games need saint-game %command% in their launch options: saintctl launch-options apply)"
+alive() { [ -d "/proc/$pid" ]; }
+usual="$(sed -n 's/^SCHED=//p' "$RUN/game-profile")"
+usual="${usual:-flash}"
+
+saint_notify "Tuning: get to a spot you can repeat" "Measuring starts in $WARMUP s and takes about $(( total / 60 + 1 )) min. Keep playing there until the next message."
+for _ in $(seq 1 "$WARMUP"); do alive || die "the game closed before measuring started"; sleep 1; done
+
+# ── the measuring rounds ─────────────────────────────────────────────────
+printf 'round\tsched\tstart\tend\n' > "$dir/windows.tsv"
+n="${#sched_list[@]}"
+for r in $(seq 1 "$ROUNDS"); do
+    for k in $(seq 0 $(( n - 1 ))); do
+        s="${sched_list[$(( (k + r - 1) % n ))]}"
+        alive || break 2
+        set_sched "$s" >/dev/null 2>&1 || { note "could not switch to $s; skipping it this round"; continue; }
+        sleep "$SETTLE"
+        t0="$(now)"; sleep "$WINDOW"; t1="$(now)"
+        printf '%s\t%s\t%s\t%s\n' "$r" "$s" "$t0" "$t1" >> "$dir/windows.tsv"
+        printf '  round %d: %-8s measured\n' "$r" "$s"
+    done
+done
+set_sched "$usual" >/dev/null 2>&1 || true
+if alive; then
+    saint_notify "Tuning done" "Quit the game whenever you like; the results show in the terminal."
+    echo "Done measuring. Quit the game to see the results."
+    while alive; do sleep 1; done
+fi
+sleep 3   # MangoHud writes the log as the game exits
+
+# ── read the log ──────────────────────────────────────────────────────────
+python3 - "$dir" "$usual" > "$dir/result.txt" <<'PY' || { cat "$dir/result.txt" >&2; die "could not read the frame log in $dir"; }
+import csv, glob, os, re, statistics, sys
+from datetime import datetime
+
+d, usual = sys.argv[1], sys.argv[2]
+windows = []
+with open(os.path.join(d, "windows.tsv")) as f:
+    for row in csv.DictReader(f, delimiter="\t"):
+        windows.append((int(row["round"]), row["sched"], float(row["start"]), float(row["end"])))
+
+frames = []   # (epoch time, frametime ms)
+for path in sorted(glob.glob(os.path.join(d, "*.csv"))):
+    rows = list(csv.reader(open(path, newline="", errors="replace")))
+    head = next((i for i, r in enumerate(rows) if r and r[0].strip() == "fps"), None)
+    if head is None:
+        continue
+    cols = [c.strip() for c in rows[head]]
+    if "frametime" not in cols:
+        continue
+    ft_i = cols.index("frametime")
+    el_i = cols.index("elapsed") if "elapsed" in cols else None
+    data = []
+    for r in rows[head + 1:]:
+        try:
+            data.append((float(r[el_i]) if el_i is not None else None, float(r[ft_i])))
+        except (ValueError, IndexError):
+            pass
+    if len(data) < 100:
+        continue
+    total_ms = sum(ft for _, ft in data)
+    if el_i is not None and data[-1][0] > data[0][0]:
+        span = data[-1][0] - data[0][0]
+        unit = min((1e6, 1e3, 1.0), key=lambda u: abs(span / u - total_ms))   # ns, µs or ms per ms
+        times = [(e - data[0][0]) / unit / 1000 for e, _ in data]
+    else:
+        acc, times = 0.0, []
+        for _, ft in data:
+            acc += ft
+            times.append(acc / 1000)
+    # When logging started: the time in MangoHud's file name, else the file's last write minus the log's length.
+    m = re.search(r"(\d{4}-\d{2}-\d{2})_(\d{2}-\d{2}-\d{2})", os.path.basename(path))
+    start = datetime.strptime(m.group(1) + " " + m.group(2), "%Y-%m-%d %H-%M-%S").timestamp() if m \
+        else os.path.getmtime(path) - times[-1]
+    frames += [(start + t, ft) for t, (_, ft) in zip(times, data)]
+
+if not frames:
+    print("No frame log found: was MangoHud running in the game?")
+    sys.exit(1)
+
+def stats(fts):
+    s = sorted(fts)
+    def pct(p):
+        return s[min(len(s) - 1, int(len(s) * p))]
+    return 1000 * len(s) / sum(s), 1000 / pct(0.99), 1000 / pct(0.999)
+
+per = {}
+for rnd, sched, t0, t1 in windows:
+    fts = [ft for t, ft in frames if t0 <= t <= t1 and ft > 0]
+    if len(fts) >= 100:
+        per.setdefault(sched, []).append(stats(fts))
+if not per:
+    print("The log didn't cover the measured windows (clock mismatch?).")
+    sys.exit(1)
+
+print(f"{'scheduler':<10} {'avg FPS':>8} {'1% low':>8} {'0.1% low':>9} {'rounds':>7}  1% low spread")
+rank = []
+for sched, vals in per.items():
+    avg, p1, p01 = (statistics.mean(v[i] for v in vals) for i in range(3))
+    spread = (max(v[1] for v in vals) - min(v[1] for v in vals)) / p1 * 100 if len(vals) > 1 else 0.0
+    rank.append((p1, sched, avg, p01, len(vals), spread))
+rank.sort(reverse=True)
+for p1, sched, avg, p01, n, spread in rank:
+    mark = " (usual)" if sched == usual else ""
+    print(f"{sched:<10} {avg:8.1f} {p1:8.1f} {p01:9.1f} {n:7d}  +/-{spread / 2:.1f}%{mark}")
+
+best = rank[0]
+base = next((r for r in rank if r[1] == usual), None)
+if base is None or best[1] == usual:
+    print(f"\nWinner: {best[1]}" + (" (already the usual one)" if base is not None else ""))
+    print(f"KEEP={best[1] if base is None else ''}")
+else:
+    gain = (best[0] / base[0] - 1) * 100
+    noise = max(2.0, (best[5] + base[5]) / 4)
+    print(f"\nWinner: {best[1]}, 1% lows {gain:+.1f}% vs {usual} (noise about +/-{noise:.1f}%)")
+    print(f"KEEP={best[1] if gain > noise else ''}")
+PY
+
+grep -v '^KEEP=' "$dir/result.txt"
+keep="$(sed -n 's/^KEEP=//p' "$dir/result.txt")"
+if [ -z "$keep" ]; then
+    echo "No change: the difference is within the noise (try more --rounds), or the usual scheduler won."
+    exit 0
+fi
+if [ "$SAVE" = 0 ]; then
+    read -r -p "Use $keep for this game from now on? [Y/n] " answer || answer=n
+    case "$answer" in [nN]*) echo "Not saved. The log stays in $dir"; exit 0 ;; esac
+fi
+saintctl game set "$id" SCHED="$keep" >/dev/null
+echo "Saved: $id runs with $keep (saintctl game show $id)."
