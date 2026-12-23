@@ -16,7 +16,7 @@ overlay)
     ;;
 answers)
     c="${2:?usage: prepare.sh answers CREDENTIALS_FILE}"
-    u="$(sed -n 's/^user://p' "$c" | tr -d '\r')"; p="$(sed -n 's/^password://p' "$c" | tr -d '\r')"
+    u="$(sed -n 's/^user:[[:space:]]*//p' "$c" | tr -d '\r' | sed 's/[[:space:]]*$//')"; p="$(sed -n 's/^password:[[:space:]]*//p' "$c" | tr -d '\r' | sed 's/[[:space:]]*$//')"
     [ -n "$u" ] && [ -n "$p" ] || { echo "no user: or password: line in $c"; exit 1; }
     mkdir -p "$V/keys"
     [ -f "$V/keys/vmtest_ed25519" ] || ssh-keygen -q -t ed25519 -N "" -C "saintos-vmtest" -f "$V/keys/vmtest_ed25519"

@@ -1,10 +1,12 @@
 #!/bin/bash
-# summary: Your Windows drive next to SaintOS: open it (read-only), bring your Steam games over without downloading
+# summary: Your Windows drive next to SaintOS: open it (read-only), bring your Steam games over, restart into Windows
 #
 # saintctl windows                  Windows partitions, whether they're open, Steam libraries on them
 # saintctl windows open             open them read-only in Files (BitLocker: it asks for the recovery key)
 # saintctl windows games            the games in the Windows Steam libraries, and which SaintOS already has
 # saintctl windows copy ID... | all copy games into SaintOS's Steam library (quit Steam first)
+# saintctl windows restart          restart into Windows once: the next start is SaintOS again
+#                  restart --check  only say whether Windows is in the boot menu
 #
 # Proton runs the same Windows files Steam installed on Windows, so a copied game needs no download: Steam checks it
 # and it plays. Games with a Linux version are the exception: Steam fetches that, unless you choose Proton in the
@@ -58,6 +60,10 @@ games() {
     done < <(libraries) | sort -t'|' -k2,2f | awk -F'|' '!seen[$1]++'
 }
 have() { [ -f "$STEAM_LIB/appmanifest_$1.acf" ]; }
+# The boot menu as systemd-boot reported it at this start. It lists Windows, as auto-windows, when Windows' loader
+# is on the EFI partition it started from.
+loader_entries() { saint_loader_var LoaderEntries; }
+windows_in_menu() { grep -qx auto-windows < <(loader_entries 2>/dev/null); }
 
 case "${1:-status}" in
 status)
@@ -77,6 +83,20 @@ status)
         echo; echo "Steam libraries:"; sed 's/^/  /' <<< "$libs"
         echo "$(games | wc -l) games: saintctl windows games"
     fi
+    if windows_in_menu; then echo; echo "Windows is in the boot menu: saintctl windows restart starts it once."; fi
+    ;;
+restart)
+    loader_entries >/dev/null \
+        || die "the boot loader didn't list its menu at this start (did SaintOS start through systemd-boot?)"
+    windows_in_menu || die "Windows isn't in the boot menu. systemd-boot shows it when Windows' boot files" \
+        "(EFI/Microsoft/Boot/bootmgfw.efi) are on the EFI partition SaintOS starts from."
+    [ "${2:-}" = --check ] && { ok "Windows is in the boot menu."; exit 0; }
+    [ -z "${2:-}" ] || die "unknown option '$2' (saintctl windows --help)"
+    if grep -q '^[^|]*|BitLocker|' < <(parts); then
+        note "Windows is BitLocker-encrypted: if it asks for its recovery key, the key is at aka.ms/myrecoverykey."
+    fi
+    ok "Restarting into Windows, once: the next start is SaintOS again."
+    exec systemctl reboot --boot-loader-entry=auto-windows
     ;;
 open)
     command -v udisksctl >/dev/null || die "udisksctl is missing"
@@ -153,5 +173,5 @@ copy)
     echo "Games with a Linux version: pick Proton in Properties > Compatibility first, or Steam downloads the Linux one."
     ;;
 -h|--help|help) sed -n '3,/^set -uo/p' "$0" | sed '$d; s/^# \{0,1\}//' ;;
-*) die "saintctl windows [status | open | games | copy ID... | all]" ;;
+*) die "saintctl windows [status | open | games | copy ID... | all | restart]" ;;
 esac

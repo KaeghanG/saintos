@@ -1,13 +1,14 @@
 #!/bin/bash
 # summary: Kernels: list, install another (saintos speed kernel, lts, gaming), pick which one boots
 #
-# saintctl kernel                  kernels installed, the running one, and the boot menu entries
-# saintctl kernel install FLAVOR   add a kernel: saintos (speed: ThinLTO, x86-64-v3), stable (newest),
-#                                  lts (long-term, steadier), gaming (handheld patches)
-# saintctl kernel remove FLAVOR    remove one (never the running kernel or the last one)
-# saintctl kernel default ENTRY    boot this entry by default (an ID from `saintctl kernel`)
+# saintctl kernel                          kernels installed, the running one, and the boot menu entries
+# saintctl kernel install FLAVOR [--yes]   add a kernel: saintos (speed: ThinLTO, x86-64-v3), stable (newest),
+#                                          lts (long-term, steadier), gaming (handheld patches)
+# saintctl kernel remove FLAVOR [--yes]    remove one (never the running kernel or the last one)
+# saintctl kernel default FLAVOR           boot this kernel by default, through updates too
+# saintctl kernel default ENTRY            boot exactly this entry by default (an ID from `saintctl kernel`)
 #
-# With an NVIDIA GPU the matching NVIDIA modules come along. Hold Space while booting for the boot menu.
+# With an NVIDIA GPU the matching NVIDIA modules come along. The boot menu shows every kernel at each start.
 set -uo pipefail
 . /usr/libexec/saintos/lib.sh
 
@@ -64,25 +65,46 @@ case "${1:-list}" in
         if command -v bootctl >/dev/null 2>&1; then
             echo
             echo "Boot entries (* = default):"
-            bootctl list --json=short 2>/dev/null | jq -r '.[] | select(.type != "auto" or (.id | test("^auto-(reboot|poweroff|efi)") | not)) |
-                "  \(if .isDefault then "*" else " " end) \(.id)    \(.title // .showTitle // "")"' 2>/dev/null \
-                || echo "  (couldn't read the boot menu: try sudo bootctl list)"
+            if ! bootctl list --json=short 2>/dev/null | jq -er '.[] | select(.type != "auto" or (.id | test("^auto-(reboot|poweroff|efi)") | not)) |
+                "  \(if .isDefault then "*" else " " end) \(.id)    \(.title // .showTitle // "")"' 2>/dev/null; then
+                # Without root the boot partitions can't be read: the boot loader's own list from this start.
+                if entries="$(saint_loader_var LoaderEntries)"; then
+                    def="$(saint_loader_var LoaderEntryDefault 2>/dev/null | head -n 1)"
+                    run="$(saint_loader_var LoaderEntrySelected 2>/dev/null | head -n 1)"
+                    # systemd-boot boots the first entry (newest first) that matches the default, which may be a
+                    # pattern (saintctl kernel default FLAVOR); with none set, the first entry.
+                    marked=0
+                    while IFS= read -r id; do
+                        mark=" "
+                        # shellcheck disable=SC2053   # $def is matched as a pattern on purpose
+                        if [ "$marked" = 0 ] && { [ -z "$def" ] || [[ "$id" == $def ]]; }; then mark="*"; marked=1; fi
+                        printf '  %s %s%s\n' "$mark" "$id" "$([ "$id" = "$run" ] && echo "    (running now)")"
+                    done < <(grep -v '^auto-' <<< "$entries")
+                    echo "  (as the boot loader listed them at this start: a kernel added since shows after a restart)"
+                else
+                    echo "  (couldn't read the boot menu: try sudo bootctl list)"
+                fi
+            fi
         fi
         ;;
     install)
         check_flavor "${2:-}"
+        yes=()
+        case "${3:-}" in -y|--yes) yes=(-y) ;; "") ;; *) die "unknown option '$3' (saintctl kernel --help)" ;; esac
         [ -e /etc/saintos/live-session ] && die "the live session can't change kernels"
         if [ "$2" = saintos ]; then
             missing="$(cpu_has_v3)" || die "this CPU lacks $missing, which the speed kernel (x86-64-v3) needs"
         fi
         mapfile -t pkgs < <(pkgs_for "$2")
         echo "Installing: ${pkgs[*]}"
-        sudo moss pkg add "${pkgs[@]}" || die "install failed"
-        echo "Done. It's in the boot menu now (hold Space while booting). To boot it every time:"
-        echo "  saintctl kernel default ENTRY    (the IDs are listed by: saintctl kernel)"
+        sudo moss "${yes[@]}" pkg add "${pkgs[@]}" || die "install failed"
+        echo "Done. It's in the boot menu from the next start. To boot it every time:"
+        echo "  saintctl kernel default $2"
         ;;
     remove)
         check_flavor "${2:-}"
+        yes=()
+        case "${3:-}" in -y|--yes) yes=(-y) ;; "") ;; *) die "unknown option '$3' (saintctl kernel --help)" ;; esac
         [ -e /etc/saintos/live-session ] && die "the live session can't change kernels"
         have="$(installed_pkgs)"
         grep -qx "linux-$2" <<<"$have" || die "linux-$2 isn't installed"
@@ -91,12 +113,24 @@ case "${1:-list}" in
         # Module folders end in the flavor, e.g. 6.18.67-55.lts
         case "$(uname -r)" in *".$2"|*"-$2") die "you're running the $2 kernel now: boot another one first" ;; esac
         mapfile -t pkgs < <(pkgs_for "$2" | while read -r p; do grep -qx "$p" <<<"$have" && echo "$p"; done)
-        sudo moss pkg remove "${pkgs[@]}" || die "remove failed"
+        sudo moss "${yes[@]}" pkg remove "${pkgs[@]}" || die "remove failed"
+        # A default set by name (saintctl kernel default FLAVOR) would match nothing now: clear it.
+        if [ "$(saint_loader_var LoaderEntryDefault 2>/dev/null | head -n 1)" = "*.$2-*" ]; then
+            sudo bootctl set-default "" && echo "It was the default kernel: the newest kernel boots by default again."
+        fi
         ;;
     default)
-        [ -n "${2:-}" ] || die "name the entry ID (see: saintctl kernel)"
-        sudo bootctl set-default "$2" && echo "Default boot entry: $2"
+        [ -n "${2:-}" ] || die "name a kernel ($FLAVORS) or an entry ID (see: saintctl kernel)"
+        if [[ " $FLAVORS " == *" $2 "* ]]; then
+            grep -qx "linux-$2" <<<"$(installed_pkgs)" || die "linux-$2 isn't installed (saintctl kernel install $2)"
+            # moss writes a boot entry per system state (aerynos-7.3.10-83.saintos-3.conf), so an entry's ID is gone
+            # after the next update. systemd-boot matches a pattern against the IDs, newest first: this kernel stays
+            # the default through updates.
+            sudo bootctl set-default "*.$2-*" && echo "Default: the $2 kernel, its newest entry (*.$2-*), from the next start"
+        else
+            sudo bootctl set-default "$2" && echo "Default boot entry: $2"
+        fi
         ;;
-    -h|--help|help) sed -n '3,10p' "$0" | sed 's/^# \{0,1\}//' ;;
-    *) sed -n '3,10p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+    -h|--help|help) sed -n '3,/^set -uo/p' "$0" | sed '$d; s/^# \{0,1\}//' ;;
+    *) sed -n '3,/^set -uo/p' "$0" | sed '$d; s/^# \{0,1\}//' >&2; exit 2 ;;
 esac

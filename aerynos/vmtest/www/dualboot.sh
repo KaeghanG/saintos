@@ -46,6 +46,13 @@ sudo mkdir -p /mnt/w && sudo mount "$(p 1)" /mnt/w
 sudo mkdir -p /mnt/w/EFI/Microsoft/Boot /mnt/w/EFI/Microsoft/Recovery /mnt/w/EFI/Boot
 efi="$(ls /usr/lib/systemd/boot/efi/systemd-bootx64.efi 2>/dev/null | head -n 1)"
 if [ -n "$efi" ]; then sudo cp "$efi" /mnt/w/EFI/Microsoft/Boot/bootmgfw.efi; sudo cp "$efi" /mnt/w/EFI/Boot/bootx64.efi
+    # Mark the stand-in: its version text (UTF-16, same length) becomes W's, and it reports itself as
+    # "systemd-boot WWWWW" (LoaderInfo) when it runs, so the installed tests can tell it started.
+    sudo python3 -c 'import re, sys
+p = sys.argv[1]; d = open(p, "rb").read(); pre = "systemd-boot ".encode("utf-16-le")
+v = re.search(re.escape(pre) + rb"((?:[\x20-\x7e]\x00)+)\x00\x00", d).group(1)
+open(p, "wb").write(d.replace(pre + v, pre + ("W" * (len(v) // 2)).encode("utf-16-le")))' /mnt/w/EFI/Microsoft/Boot/bootmgfw.efi \
+        && echo "stand-in Windows loader marked"
 else printf 'MZ' | sudo tee /mnt/w/EFI/Microsoft/Boot/bootmgfw.efi /mnt/w/EFI/Boot/bootx64.efi >/dev/null; fi
 head -c 24576 /dev/urandom | sudo tee /mnt/w/EFI/Microsoft/Boot/BCD >/dev/null
 head -c 8192 /dev/urandom | sudo tee /mnt/w/EFI/Microsoft/Recovery/BCD >/dev/null
@@ -114,7 +121,10 @@ sudo mkdir -p /mnt/x && sudo mount "$xb" /mnt/x
 echo "boot partition:"; sudo find /mnt/x -maxdepth 4 | sort | head -n 20
 list="$(sudo bootctl --esp-path=/mnt/w --boot-path=/mnt/x list --no-pager 2>&1)"
 echo "$list" | grep -E 'title|id:|source' | head -n 12
-ok windows-in-boot-menu 'grep -qi "windows" <<< "$list"'
+# systemd-boot adds Windows (auto-windows) itself at each start, when Windows' loader is on the EFI partition it
+# starts from; bootctl shows that entry only once this loader has run (installed-test.sh dualboot checks it there).
+ok windows-loader-beside-systemd-boot 'sudo test -f /mnt/w/EFI/Microsoft/Boot/bootmgfw.efi && sudo test -f /mnt/w/EFI/systemd/systemd-bootx64.efi'
+ok auto-windows-not-switched-off '! sudo grep -qE "^(auto-entries|auto-windows)[[:space:]]+(no|0|false|off)" /mnt/w/loader/loader.conf'
 ok saintos-in-boot-menu 'grep -qiE "aerynos|saintos" <<< "$list"'
 sudo umount /mnt/x /mnt/w
 efibootmgr 2>/dev/null | head -n 8

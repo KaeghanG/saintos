@@ -31,7 +31,13 @@ sinks() {
 
 case "${1:-status}" in
     status)
-        echo "Output:      $(sinks | awk -F'\t' '$1 ~ /\*$/ { print $2 }')"
+        list="$(sinks)"
+        out="$(awk -F'\t' '$1 ~ /\*$/ { print $2 }' <<< "$list")"
+        if [ -z "$out" ]; then
+            if [ -n "$list" ]; then out="none picked (saintctl audio output)"
+            else out="no audio outputs found (is PipeWire running? It starts with your desktop session)"; fi
+        fi
+        echo "Output:      $out"
         echo "Crackle fix: $([ -f "$FIX" ] && echo on || echo off)  (saintctl audio crackle-fix on|off)"
         echo "Effects:     $(command -v easyeffects >/dev/null && echo "EasyEffects (saintctl audio effects)" || echo "not installed")"
         ;;

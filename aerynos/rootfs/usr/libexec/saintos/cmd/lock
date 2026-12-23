@@ -7,6 +7,12 @@
 set -uo pipefail
 . /usr/libexec/saintos/lib.sh
 
+case "${1:-}" in
+    -h|--help|help) sed -n '3,/^set -uo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
+    ""|--at-login) ;;
+    *) die "unknown option '$1' (saintctl lock --help)" ;;
+esac
+
 if [ "${1:-}" = "--at-login" ]; then
     [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/saintos/lock-at-login" ] || exit 0
 fi

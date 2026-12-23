@@ -112,6 +112,77 @@ done < <(grep -rIhoE '/usr/(libexec/saintos|share/saintos|bin/saint)[A-Za-z0-9._
 [ -n "$nomiss" ] && echo "  missing:$nomiss"
 ok referenced-paths-exist '[ -z "$nomiss" ]'
 
+echo "== argparse help strings (Python 3.14 refuses a stray % in them, for every command, not just --help)"
+badpct="$(python3 - usr/bin/* usr/libexec/saintos/cmd/* usr/libexec/saintos/* 2>/dev/null <<'PY'
+import ast, re, sys
+bad = re.compile(r"%(?!%|\([a-z_]+\)[a-z])")
+for f in sys.argv[1:]:
+    try:
+        src = open(f, encoding="utf-8").read()
+    except (OSError, UnicodeDecodeError):
+        continue
+    if not src.startswith("#!") or "python" not in src.splitlines()[0]:
+        continue
+    consts = {}
+    tree = ast.parse(src, f)
+    for n in ast.walk(tree):   # module-level NAME = "string", to see into f-strings
+        if isinstance(n, ast.Assign) and isinstance(n.value, ast.Constant) and isinstance(n.value.value, str):
+            for t in n.targets:
+                if isinstance(t, ast.Name):
+                    consts[t.id] = n.value.value
+    for n in ast.walk(tree):
+        if not isinstance(n, ast.Call):
+            continue
+        for k in n.keywords:
+            if k.arg != "help":
+                continue
+            v = k.value
+            if isinstance(v, ast.Constant) and isinstance(v.value, str):
+                text = v.value
+            elif isinstance(v, ast.JoinedStr):
+                text = "".join(p.value if isinstance(p, ast.Constant) else
+                               consts.get(getattr(p.value, "id", ""), "") for p in v.values)
+            else:
+                continue
+            if bad.search(text):
+                print(f"{f}:{k.value.lineno}")
+PY
+)"
+[ -n "$badpct" ] && echo "  raw % in help: $badpct"
+ok argparse-help-has-no-raw-percent '[ -z "$badpct" ]'
+
+echo "== presets match what post-install.sh switches on and off (moss presets new services from these files)"
+presetbad="$(python3 - ../post-install.sh usr/lib/systemd/system-preset/40-saintos.preset usr/lib/systemd/user-preset/40-saintos.preset <<'PY'
+import re, sys
+post, sysp, userp = (open(f, encoding="utf-8").read() for f in sys.argv[1:4])
+def preset(text):
+    d = {}
+    for line in text.splitlines():
+        w = line.split()
+        if len(w) >= 2 and w[0] in ("enable", "disable") and not line.startswith("#"):
+            d.setdefault(w[1], w[0])
+    return d
+sp, up = preset(sysp), preset(userp)
+post = post.replace("\\\n", " ")
+want = []   # (kind, unit, enable|disable)
+m = re.search(r"for unit in ([^;]+); do\s+enable_unit", post)
+want += [("system", u, "enable") for u in m.group(1).split()] if m else [("system", "?", "enable-list-not-found")]
+want += [("user", u, "enable") for u in re.findall(r"systemctl --global enable (\S+)", post)]
+want += [("system", u, "enable") for u in re.findall(r"^systemctl enable (\S+)", post, re.M)]
+m = re.search(r"for dm in ([^;]+); do\s+systemctl disable", post)
+want += [("system", u, "disable") for u in (m.group(1).split() if m else [])]
+want += [("system", u, "disable") for u in re.findall(r"^systemctl disable (\S+)", post, re.M)]
+for kind, unit, how in want:
+    if re.search(r"@[^.]+\.", unit):   # an instance (kmsconvt@tty1): a preset line can't name one
+        continue
+    got = (sp if kind == "system" else up).get(unit)
+    if got != how:
+        print(f"{kind} {unit}: post-install.sh says {how}, 40-saintos.preset says {got or 'nothing'}")
+PY
+)"
+[ -n "$presetbad" ] && echo "$presetbad" | sed 's/^/  /'
+ok presets-match-post-install '[ -z "$presetbad" ]'
+
 echo "== --help ranges"
 badhelp=""
 for f in usr/bin/* usr/libexec/saintos/cmd/*; do

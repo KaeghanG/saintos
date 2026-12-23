@@ -765,7 +765,7 @@ cmd_doctor() {
     local sdir
     for sdir in "$HOME/.local/share/Steam/steamapps" "$HOME/.local/share/Steam/steamapps/compatdata"; do
         [ -d "$sdir" ] && [ "$(findmnt -no FSTYPE -T "$sdir" 2>/dev/null)" = btrfs ] || continue
-        if lsattr -d "$sdir" 2>/dev/null | awk '{ print $1 }' | grep -q C; then
+        if grep -q C < <(lsattr -d "$sdir" 2>/dev/null | awk '{ print $1 }'); then
             _doctor_warn "Steam folder" "${sdir/#$HOME/~} has no-copy-on-write set (chattr +C): no checksums or compression, and Proton prefixes are full copies instead of instant ones. New files only: chattr -C it, then move the games out and back"
             (( warn++ ))
         fi
@@ -851,8 +851,12 @@ cmd_menu() {
         "  Game profiles"
     )
     # Windows still on an internal disk: open it and bring its Steam games over (not in the live session).
-    if [ ! -e /etc/saintos/live-session ] && lsblk -rno FSTYPE,RM 2>/dev/null | grep -qE '^(ntfs|BitLocker) 0$'; then
+    if [ ! -e /etc/saintos/live-session ] && grep -qE '^(ntfs|BitLocker) 0$' < <(lsblk -rno FSTYPE,RM 2>/dev/null); then
         lines+=("  Windows drive: open it, bring Steam games over")
+    fi
+    # Windows in the boot menu (systemd-boot found it on the EFI partition): start it once.
+    if [ ! -e /etc/saintos/live-session ] && saintctl windows restart --check >/dev/null 2>&1; then
+        lines+=("  Restart into Windows")
     fi
     # Live session: installing comes first.
     [ -e /etc/saintos/live-session ] && lines=("  Install SaintOS" "  Hardware check first (will this machine work?)" "${lines[@]}")
@@ -889,6 +893,9 @@ cmd_menu() {
         *"Tweak Center"*)    setsid -f "${CMD_DIR}/tweaks" >/dev/null 2>&1 ;;
         *"Game profiles"*)   setsid -f alacritty --class saintos-float --hold -e sh -c 'saintctl game list; echo; saintctl game --help; exec "${SHELL:-bash}"' >/dev/null 2>&1 ;;
         *"Hardware check"*) setsid -f alacritty --class saintos-float -o window.dimensions.columns=110 -o window.dimensions.lines=48 --hold -e "${CMD_DIR}/hwcheck" >/dev/null 2>&1 ;;
+        *"Restart into Windows"*)
+            [ "$(printf '%s\n' "Restart into Windows now" "Cancel" | saint_dmenu "Restart into Windows?")" = "Restart into Windows now" ] \
+                && saintctl windows restart ;;
         *"Windows drive"*)   setsid -f alacritty --class saintos-float -o window.dimensions.columns=110 --hold -e sh -c 'saintctl windows; echo; saintctl windows --help; exec "${SHELL:-bash}"' >/dev/null 2>&1 ;;
         *"Install SaintOS"*) setsid -f alacritty --class saintos-installer -o window.dimensions.columns=100 -o window.dimensions.lines=32 -e sudo saint-install >/dev/null 2>&1 ;;
     esac

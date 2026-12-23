@@ -1,0 +1,36 @@
+# SaintOS's choices for system services. moss sets a service to its preset the first time it meets it (a package
+# that adds one, or the first update after installing), and the first matching line in any preset file wins: this file
+# sorts ahead of aerynOS's own (85-, 90-, 96-, 97-, 99-default-disable), so these are what SaintOS gets. Keep it in step
+# with post-install.sh, which switches the same ones on for the ISO. Your own choices (systemctl enable/disable)
+# stay as they are: moss only presets a service once.
+
+# The desktop at boot: greetd, and no other display manager a package might bring along. (kmscon keeps serving the
+# other text consoles, Ctrl+Alt+F2 and up, as autovt@: post-install.sh only takes its tty1 instance away, which a
+# preset line can't say, so kmscon isn't named here.)
+enable greetd.service
+disable gdm.service
+disable sddm.service
+disable lightdm.service
+
+# SaintOS.
+enable saintos-firewall.service
+enable saintos-update-check.timer
+
+# Hardware, network and power (aerynOS's presets switch some of these on too; named here so this file is the
+# whole list).
+enable NetworkManager.service
+enable bluetooth.service
+enable systemd-oomd.service
+enable power-profiles-daemon.service
+enable switcheroo-control.service
+enable lactd.service
+enable fwupd-refresh.timer
+# Keeps the NVIDIA GPU awake, which defeats laptop power-down (NVIDIA advises against it on laptops).
+disable nvidia-persistenced.service
+
+# Nothing needs the network before login; it only slows boot.
+disable NetworkManager-wait-online.service
+
+# SSH stays off unless you ask for it (saint-install's SSH_KEY, or systemctl enable --now sshd yourself).
+disable sshd.service
+disable sshd.socket

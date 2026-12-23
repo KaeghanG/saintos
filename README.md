@@ -229,7 +229,9 @@ It catches real regressions: a slower kernel or driver, a broken GPU path, clock
 
 ### The speed kernel
 
-`saintctl kernel install saintos` adds `linux-saintos`: aerynOS's `linux-stable` (same version, patches and config) built with Clang ThinLTO for x86-64-v3. Any Intel CPU since Haswell (2013) and any AMD CPU since Zen 1 can run it, and the installer checks yours first. The matching NVIDIA modules come with it. Pick it in the boot menu, or make it the default with `saintctl kernel default`. Because of ThinLTO, the panic screen shows the kernel log instead of a QR code. AutoFDO profiling is built in but has no profile yet: one has to be recorded on real hardware.
+`saintctl kernel install saintos` adds `linux-saintos`: aerynOS's `linux-stable` (same version, patches and config) built with Clang ThinLTO for x86-64-v3. Any Intel CPU since Haswell (2013) and any AMD CPU since Zen 1 can run it, and the installer checks yours first. The matching NVIDIA modules come with it. Pick it in the boot menu, or make it the default with `saintctl kernel default saintos` (it stays the default through updates). Because of ThinLTO, the panic screen shows the kernel log instead of a QR code. AutoFDO profiling is built in but has no profile yet: one has to be recorded on real hardware.
+
+Measured so far only in a VM (7 rounds booting the two kernels alternately, `vmtest/ab-compare.py`): first use of fresh memory about 18% faster, memory copies a little faster, CPU throughput, program start and typical timer wake-ups the same. Worst-case timer wake-ups while idle came out worse in 6 of 7 rounds, which the VM's noise can't settle. That's why it stays opt-in. To try it on your machine: `saintctl guard baseline` on the stock kernel, then `saintctl kernel install saintos`, `saintctl kernel default saintos`, restart, and `saintctl guard check`; `saintctl kernel default stable` goes back.
 
 ## Keys
 
@@ -268,12 +270,12 @@ Boot the ISO in a VM or write it to a USB stick. The live session logs in as `li
 
 Coming from Windows? [docs/SWITCHING.md](docs/SWITCHING.md) walks through it: the hardware check from the live USB, BitLocker and Fast Startup, dual boot or not, and where each of your Windows apps went.
 
-To install, open **Install SaintOS** from the launcher or the `Super+P` menu, or run `sudo saint-install`. It either erases the disk you pick or installs into its free space next to Windows or another Linux, and sets up UEFI boot with systemd-boot (an ESP plus an XBOOTLDR `/boot`, the aerynOS layout), XFS, ext4 or btrfs, your user, and either the lock screen or a text login. Erasing a disk has been tested in a VM; installing next to another system hasn't been tested yet.
+To install, open **Install SaintOS** from the launcher or the `Super+P` menu, or run `sudo saint-install`. It either erases the disk you pick or installs into its free space next to Windows or another Linux, and sets up UEFI boot with systemd-boot (an ESP plus an XBOOTLDR `/boot`, the aerynOS layout), XFS, ext4 or btrfs, your user, and either the lock screen or a text login. Erasing a disk and installing next to a Windows 11 layout have both been tested in a VM (Windows' partitions came through byte for byte); neither on real hardware yet.
 
 Known issues:
 
 - The live user has no password, so don't lock the screen in the live session: there is nothing to unlock it with.
-- The boot menu says "aerynOS": systemd-boot takes the name from aerynOS's own release file.
+- After updating from an older ISO, the boot entries of earlier system states still say "aerynOS" (new ones say SaintOS) until `saintctl clean` removes those states.
 - Tool updates need a public SaintOS package repository, which doesn't exist yet. Until then, new SaintOS tools arrive with a new ISO.
 - aerynOS's `systemd-loop@…sr0.service` fails on the live CD (harmless).
 

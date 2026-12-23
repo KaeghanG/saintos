@@ -91,7 +91,7 @@ case "${1:-status}" in
             v="$(systemctl --user show-environment 2>/dev/null | grep -E '^__GL_SHADER_DISK_CACHE_(SIZE|SKIP_CLEANUP)=' | tr '\n' ' ')"
             echo "NVIDIA cache:  ${v:-driver defaults (about 1 GB, cleaned up); log out and back in}"
         fi
-        echo "overnight:     $(systemctl --user is-enabled "$TIMER" 2>/dev/null | grep -qx enabled && echo "on, 03:30 on AC power" || echo "off (saintctl shaders night on)")"
+        echo "overnight:     $(grep -qx enabled < <(systemctl --user is-enabled "$TIMER" 2>/dev/null) && echo "on, 03:30 on AC power" || echo "off (saintctl shaders night on)")"
         echo
         echo "Biggest shader caches:"
         libraries | while read -r lib; do

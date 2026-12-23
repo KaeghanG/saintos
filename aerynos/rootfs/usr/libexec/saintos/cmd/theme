@@ -215,7 +215,7 @@ render_gtk() {
     local dir dest
     for dir in gtk-3.0 gtk-4.0; do
         dest="$HOME_DIR/.config/$dir/gtk.css"
-        if [ ! -e "$dest" ] || head -n 1 "$dest" | grep -q 'saintctl theme'; then
+        if [ ! -e "$dest" ] || grep -q 'saintctl theme' < <(head -n 1 "$dest"); then
             render gtk.css "$dest"
         else
             note "Kept your own $dest (no SaintOS accent there)."

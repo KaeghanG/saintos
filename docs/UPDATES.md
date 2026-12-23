@@ -88,6 +88,22 @@ repository can be pinned to a tagged snapshot (`moss repo add ... --root-index v
 publishes tags regularly, SaintOS stable can pin a snapshot that passed the gates above, and move it forward
 with each SaintOS release.
 
+## Services across updates
+
+After every moss transaction, aerynOS runs a presets trigger: each service it hasn't met before gets switched on or
+off by the preset files, once, and a note in `/var/lib/moss/triggers/presets` says it was met. So:
+
+- **What you switch on or off yourself stays that way** (`systemctl enable --now docker`): moss presets a service only
+  the first time it meets it.
+- **A new SaintOS service that arrives in an update** is switched on or off by SaintOS's presets,
+  `/usr/lib/systemd/system-preset/40-saintos.preset` and `user-preset/40-saintos.preset`. Add new default-on
+  services there, and to `post-install.sh` (`aerynos/tests/configs.sh` checks the two agree).
+- **The ISO and the installer note every service there is as met.** Without that, the first update after installing
+  put every service back to aerynOS's presets: no greetd (a text login instead of the desktop), no SSH, no SaintOS
+  timers. The VM tests check the services survive an update and a reboot.
+- SSH asked for at install (`SSH_KEY`) also gets a preset of your own, `/etc/systemd/system-preset/20-saintos-install.preset`,
+  which outranks the system's "sshd off".
+
 ## Publishing safely
 
 - Packages are checked by moss against the SHA-256 in the index, and the index comes over HTTPS from GitHub. Whoever

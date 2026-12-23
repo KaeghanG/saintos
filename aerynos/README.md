@@ -39,13 +39,15 @@ sudo env PATH="$PATH" ./package/build-recipe.sh linux-saintos                   
 sudo env PATH="$PATH" ./package/build-recipe.sh nvidia-open-gpu-kernel-modules-saintos  # needs linux-saintos
 sudo env PATH="$PATH" ./package/build-recipe.sh gjallarhorn  # ~10 min
 sudo env PATH="$PATH" ./package/build-recipe.sh elephant     # ~15 min
+sudo env PATH="$PATH" ./package/build-recipe.sh os-info      # a minute: "SaintOS" on the boot menu
 ```
 
 They build against the same aerynOS channel as the image, in boulder's build root from `package/build-package.sh`.
 Gjallarhorn builds from the GitHub commit pinned in `recipes/gjallarhorn/COMMIT`, or from another commit
 (`GJALLARHORN_COMMIT`), a checkout (`GJALLARHORN_SRC`, uncommitted changes included) or a source tarball; its
 build downloads Electron and the npm packages. The packages listed in
-`pkglist-saintos` (Gjallarhorn) go into the image; the speed kernel and its modules only sit in the image's
+`pkglist-saintos` (Gjallarhorn) go into the image. Builds of packages the image has anyway (niri, os-info)
+replace aerynOS's, as the image's repository outranks aerynOS's; the speed kernel and its modules only sit in the image's
 repository until someone runs `saintctl kernel install saintos`.
 
 | File | What it is |
@@ -93,7 +95,8 @@ repository until someone runs `saintctl kernel install saintos`.
 ## Known issues
 
 - aerynOS's `systemd-loop@…sr0.service` fails on the live CD (cosmetic).
-- The boot menu title comes from aerynOS's `/usr/lib/os-release`, so it reads "aerynOS".
+- moss titles boot entries from `/usr/lib/os-info.json`; SaintOS's `os-info` build (`recipes/os-info`) says SaintOS,
+  but entries of system states from before it keep "aerynOS" until those states are removed.
 - `saintos-desktop` lives in a repository inside the image, so tool updates need a new ISO until there's a
   public SaintOS repository.
 - VirtualBox's 3D graphics need GTK's cairo renderer and Alacritty's GLES2 renderer; SaintOS sets both only on

@@ -1,0 +1,7 @@
+# SaintOS's choices for the services in your desktop session (see ../system-preset/40-saintos.preset). Instant replay
+# (saintos-replay.service) and overnight shader compiling (saintos-shaders-night.timer) stay off until you turn them on.
+enable hyprpolkitagent.service
+enable saintos-guard.timer
+enable saintos-shaders.service
+enable saintos-light.timer
+enable saintos-config.path

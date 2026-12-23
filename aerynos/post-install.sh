@@ -91,4 +91,20 @@ systemctl enable saintos-firewall.service 2>/dev/null || echo "WARNING: could no
 #--- Flathub for apps that aren't in the aerynOS repo.
 flatpak remote-add --if-not-exists --system flathub https://dl.flathub.org/repo/flathub.flatpakrepo || true
 
+#--- moss's presets trigger sets a service to its preset the first time it meets one, at the next moss transaction.
+# This image has no note of having met any, so the first update after installing would put every service back to
+# the presets: no greetd (a text login instead of the desktop), no SaintOS timers. Note every unit here as met;
+# services that arrive later still get a preset (SaintOS's own in /usr/lib/systemd/*-preset/40-saintos.preset).
+seen=/var/lib/moss/triggers/presets
+mkdir -p "$seen"
+for kind in system user; do
+    for f in /usr/lib/systemd/"$kind"/*.automount /usr/lib/systemd/"$kind"/*.mount /usr/lib/systemd/"$kind"/*.service \
+             /usr/lib/systemd/"$kind"/*.slice /usr/lib/systemd/"$kind"/*.socket /usr/lib/systemd/"$kind"/*.target \
+             /usr/lib/systemd/"$kind"/*.timer; do
+        [ -e "$f" ] || [ -L "$f" ] || continue
+        : > "$seen/$kind-${f##*/}"
+    done
+done
+echo "noted $(ls "$seen" | wc -l) units as met by moss's presets trigger"
+
 echo "post-install done"

@@ -113,4 +113,22 @@ out="$("$W" status 2>&1)"; echo "$out"
 ok bitlocker-unlocked 'grep -q "unlocked as /dev/dm-0" <<< "$out"'
 ok unlocked-open-first-mountpoint 'grep -q "open at /run/media/me/Windows, /mnt/other" <<< "$out"'
 
+echo "== restart into Windows (the boot menu from a stand-in LoaderEntries variable, a stand-in systemctl)"
+export SAINTOS_EFIVARS="$T/efivars"
+printf '#!/bin/sh\necho "systemctl $*" > "%s/systemctl-called"\n' "$T" > "$T/bin/systemctl"; chmod +x "$T/bin/systemctl"
+out="$("$W" restart 2>&1)"; rc=$?; echo "$out"
+ok restart-without-loader-info '[ $rc != 0 ] && grep -q "start through systemd-boot" <<< "$out" && [ ! -e "$T/systemctl-called" ]'
+efivar LoaderEntries aerynos-7.3.10-83.stable-3.conf auto-reboot-to-firmware-setup
+out="$("$W" restart 2>&1)"; rc=$?; echo "$out"
+ok restart-refused-without-windows '[ $rc != 0 ] && grep -q "Windows isn.t in the boot menu" <<< "$out" && [ ! -e "$T/systemctl-called" ]'
+ok status-quiet-without-windows '! "$W" status 2>&1 | grep -q "boot menu"'
+efivar LoaderEntries aerynos-7.3.10-83.stable-3.conf auto-windows auto-reboot-to-firmware-setup
+out="$("$W" restart --check 2>&1)"; rc=$?; echo "$out"
+ok restart-check-only-checks '[ $rc = 0 ] && grep -q "Windows is in the boot menu" <<< "$out" && [ ! -e "$T/systemctl-called" ]'
+ok restart-bad-option '! "$W" restart --now >/dev/null 2>&1 && [ ! -e "$T/systemctl-called" ]'
+ok status-tells-about-restart '"$W" status 2>&1 | grep -q "saintctl windows restart starts it once"'
+out="$("$W" restart 2>&1)"; rc=$?; echo "$out (exit $rc)"
+ok restart-boots-windows-once '[ $rc = 0 ] && [ "$(cat "$T/systemctl-called")" = "systemctl reboot --boot-loader-entry=auto-windows" ]'
+ok restart-bitlocker-key-hint 'grep -q "aka.ms/myrecoverykey" <<< "$out"'
+
 finish

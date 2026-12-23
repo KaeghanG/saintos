@@ -3,8 +3,6 @@
 die() { printf 'Error: %s\n' "$*" >&2; exit 1; }
 note() { printf '%s\n' "$*" >&2; }
 
-# Pick one line from stdin with a menu. Prints the chosen line; empty if cancelled.
-#   saint_dmenu "Prompt"
 # Names of the packages in the active moss state, one per line. Reads moss's database read-only, so it
 # works without root (moss itself opens a lock file only root can write); falls back to moss.
 moss_installed_names() {
@@ -24,6 +22,8 @@ print('\n'.join(sorted(names)))
 PY
 }
 
+# Pick one line from stdin with a menu. Prints the chosen line; empty if cancelled.
+#   saint_dmenu "Prompt"
 saint_dmenu() {
     local prompt="${1:-Choose}"
     if command -v walker >/dev/null 2>&1; then
@@ -33,6 +33,16 @@ saint_dmenu() {
     else
         die "no menu program (walker or fuzzel) found"
     fi
+}
+
+# A boot loader record from this start (systemd-boot's LoaderEntries, LoaderEntryDefault, LoaderEntrySelected...):
+# its UTF-16 strings, one per line. Readable without root. SAINTOS_EFIVARS stands in for the folder (tests).
+saint_loader_var() {
+    local f="${SAINTOS_EFIVARS:-/sys/firmware/efi/efivars}/$1-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f"
+    [ -r "$f" ] || return 1
+    python3 -c 'import sys
+d = open(sys.argv[1], "rb").read()[4:].decode("utf-16-le", "replace")
+print("\n".join(e for e in d.split("\0") if e))' "$f"
 }
 
 # Show a desktop notification if possible.

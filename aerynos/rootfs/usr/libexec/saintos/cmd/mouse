@@ -13,15 +13,15 @@ set -uo pipefail
 
 CFG="${XDG_CONFIG_HOME:-$HOME/.config}/niri/config.kdl"
 block() { sed -n '/^    mouse {/,/^    }/p' "$CFG" 2>/dev/null; }
-is_raw() { block | grep -q '^ *accel-profile "flat"'; }
+is_raw() { grep -q '^ *accel-profile "flat"' < <(block); }
 
 set_raw() {
     [ -f "$CFG" ] || die "no Niri config at $CFG"
-    block | grep -q . || die "no mouse { } section in $CFG"
+    grep -q . < <(block) || die "no mouse { } section in $CFG"
     local tmp
     tmp="$(mktemp "$CFG.XXXXXX")" || die "can't write next to $CFG"
     if [ "$1" = on ]; then
-        if block | grep -q '^ *// *accel-profile'; then
+        if grep -q '^ *// *accel-profile' < <(block); then
             sed '/^    mouse {/,/^    }/ s|^\( *\)// *accel-profile.*|\1accel-profile "flat"|' "$CFG" > "$tmp"
         else
             sed '/^    mouse {/a\        accel-profile "flat"' "$CFG" > "$tmp"

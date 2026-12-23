@@ -25,5 +25,13 @@ copy_tool() {
     if [ $# -gt 0 ]; then sed "$@" "$src" > "$dest"; else cp "$src" "$dest"; fi
     chmod +x "$dest"
 }
+# efivar NAME VALUE...   a stand-in systemd-boot variable in $SAINTOS_EFIVARS: 4 attribute bytes, then the values
+# as NUL-terminated UTF-16 strings (what saint_loader_var reads)
+efivar() {
+    mkdir -p "$SAINTOS_EFIVARS"
+    python3 -c 'import sys
+open(sys.argv[1], "wb").write(b"\x06\x00\x00\x00" + "".join(i + "\0" for i in sys.argv[2:]).encode("utf-16-le"))' \
+        "$SAINTOS_EFIVARS/$1-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f" "${@:2}"
+}
 skip() { echo "SKIP $SUITE: $*"; echo "$SUITE: skipped"; exit 0; }
 finish() { echo "$SUITE: $pass passed, $fail failed"; [ "$fail" = 0 ]; }

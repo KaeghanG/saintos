@@ -40,7 +40,7 @@ go_to() {
     [[ "$id" =~ ^[0-9]+$ ]] || die "state must be a number (see: saintctl rollback list)"
     cur="$(active)"
     [ "$id" = "$cur" ] && die "state #$id is already active"
-    states | cut -f1 | grep -qx "$id" || die "there is no state #$id (see: saintctl rollback list)"
+    grep -qx "$id" < <(states | cut -f1) || die "there is no state #$id (see: saintctl rollback list)"
     echo "Switching from state #$cur to #$id. Programs in /usr change; your files and settings in /etc and /home don't."
     read -r -p "Continue? [y/N] " ans
     [[ "$ans" =~ ^[Yy] ]] || { echo "Nothing changed."; exit 0; }

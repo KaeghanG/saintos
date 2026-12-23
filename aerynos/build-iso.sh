@@ -170,6 +170,12 @@ build() {
     CHROOT=(systemd-nspawn --as-pid2 --private-users=identity --user=0 --quiet)
 
     mkdir -pv "${CACHE}"
+    # The image is a sparse file that fills as packages go in, beside the squashfs and the ISO: about 25 GB at the
+    # peak. With less, the disk fills mid-build and the image's ext4 turns read-only ("Read-only file system").
+    local need_gb="${SAINTOS_ISO_FREE_GB:-28}" free_gb
+    free_gb=$(( $(df -Pk "${TMPDIR}" | awk 'NR == 2 { print $4 }') / 1024 / 1024 ))
+    [ "${free_gb}" -ge "${need_gb}" ] \
+        || die "only ${free_gb} GB free under ${TMPDIR}; the build needs about ${need_gb} GB (boulder's leftover build trees in /var/cache/saintos/broot/var/cache/boulder/{build,root} can go)"
     mkdir -pv "${BOOT}"
     mkdir -pv "${MOUNT}" "${AFSDIR}"
     # The image root gets a loop-mounted filesystem of its own. moss's boot sync (blsforme) looks for an EFI

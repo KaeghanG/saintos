@@ -116,7 +116,7 @@ case "$cmd" in
             for m in "$lib"/steamapps/appmanifest_*.acf; do
                 [ -f "$m" ] || continue
                 name="$(sed -n 's/^[[:space:]]*"name"[[:space:]]*"\(.*\)"[[:space:]]*$/\1/p' "$m" | head -n 1)"
-                if printf '%s' "$name" | grep -qiF -- "$*"; then
+                if grep -qiF -- "$*" <<< "$name"; then
                     id="${m##*appmanifest_}"; id="${id%.acf}"
                     printf '%-12s %s\n' "$id" "$name"
                 fi

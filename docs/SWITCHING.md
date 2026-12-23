@@ -50,7 +50,12 @@ and play something small.
 Shrink Volume, and leave at least 100 GB free (more for games). Then in SaintOS's installer choose
 **Use free space**: it keeps Windows, reuses its EFI partition (nothing there is formatted) and adds Windows to
 SaintOS's boot menu. SaintOS can read and write your Windows drive from Nautilus (with Fast Startup off).
-*Status: installing next to Windows hasn't been tested on real hardware yet. Have the backup from step 2.*
+To start Windows, pick **Windows Boot Manager** in the boot menu (it shows for 3 seconds at every start), or from
+SaintOS run `saintctl windows restart` (or **Restart into Windows** in the SaintOS menu, Super+P): it restarts into
+Windows once, and the start after that is SaintOS again.
+*Status: tested in a virtual machine against a Windows 11 disk layout (Windows' partitions and boot files come
+through byte for byte, Windows shows in the boot menu, restarting into it works), not yet on real hardware. Have
+the backup from step 2.*
 
 **Windows gone:** choose **Erase disk**. Everything on that disk is deleted: the backup from step 2 is all
 that's left of Windows.
@@ -88,7 +93,7 @@ saintctl battery limit 80  # laptops: keep the battery healthy when plugged in m
 
 - Tested in virtual machines only so far: the first real-hardware install is still to come.
 - Secure Boot isn't supported.
-- Installing next to Windows works in code but hasn't been tried on a real disk.
+- Installing next to Windows is tested in a virtual machine (a Windows 11 disk layout), not yet on a real disk.
 - An external screen on a port wired to the NVIDIA GPU (on many gaming laptops, the HDMI port) hasn't been
   tested; ports on the Intel side work like the built-in screen. `saintctl hwcheck` lists every port it sees.
 - aerynOS, the base, is alpha software: updates can still break things, which is what `saintctl rollback` and

@@ -3,6 +3,9 @@
 # In the VM: curl -s 10.0.2.2:8765/bench.sh | bash -s TAG
 set -u
 TAG="${1:-run}"; H=http://10.0.2.2:8765; O=/tmp/bench-$TAG.txt
+# One run at a time: two at once measure each other.
+exec 9> /tmp/saintos-bench.lock
+flock -n 9 || { echo "bench: another run is still going"; exit 1; }
 curl -fsS "$H/bench-extra.py" -o /tmp/bench-extra.py || { echo "bench: download failed"; exit 1; }
 # Let the session settle (first-boot Flatpak and appstream jobs, shader warm-up) so they don't add noise; 3 min at most.
 for i in $(seq 1 36); do awk -v l="$(cut -d' ' -f1 /proc/loadavg)" 'BEGIN { exit !(l < 0.6) }' && break; sleep 5; done

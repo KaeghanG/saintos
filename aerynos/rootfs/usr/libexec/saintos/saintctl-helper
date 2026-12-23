@@ -164,7 +164,7 @@ wifi_game() {
                 [ -d "$n/wireless" ] || [ -d "$n/phy80211" ] || continue
                 dev="${n##*/}"
                 [ "$(cat "$n/operstate" 2>/dev/null)" = up ] || continue
-                iw dev "$dev" get power_save 2>/dev/null | grep -qi ': *on' || continue
+                grep -qi ': *on' < <(iw dev "$dev" get power_save 2>/dev/null) || continue
                 iw dev "$dev" set power_save off 2>/dev/null && printf '%s\n' "$dev" >> "$WIFI_RESTORE"
             done ;;
         off)

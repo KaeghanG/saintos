@@ -415,7 +415,7 @@ def main():
         p.add_argument("--only", nargs="+", metavar="APPID", help="only these games (app IDs from `show`)")
         p.add_argument("--user", metavar="ID", help="Steam account folder number")
         if name == "apply":
-            p.add_argument("--template", default=DEFAULT_TEMPLATE, help=f"what to set (default: {DEFAULT_TEMPLATE})")
+            p.add_argument("--template", default=DEFAULT_TEMPLATE, help="what to set (default: %(default)s)")   # argparse formats help with %: no raw %command% here
         p.set_defaults(fn=fn)
     args = ap.parse_args()
     if hasattr(os, "geteuid") and os.geteuid() == 0:

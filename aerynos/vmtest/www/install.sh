@@ -9,7 +9,7 @@ up() { curl -s -T "$1" "http://10.0.2.2:8765/results/$2" >/dev/null; }
 finish() { up "$OUT" install.txt; sleep 2; [ "${1:-}" = off ] && sudo systemctl poweroff; exit 0; }
 
 curl -fsS http://10.0.2.2:8765/overlay.sh | bash >/dev/null 2>&1
-echo "overlay: $(tail -n 1 ~/saint-overlay.txt)"
+echo "overlay: $(tail -n 1 ~/saint-overlay.txt 2>/dev/null)"
 grep -q SSH_KEY /usr/bin/saint-install && echo "saint-install knows SSH_KEY" || { echo "old saint-install"; finish; }
 
 h "disks"
@@ -57,19 +57,39 @@ sudo ls -la /mnt/t/home/*/.ssh/ 2>&1 | head
 ls /mnt/t/etc/systemd/system/multi-user.target.wants/ | tr '\n' ' '; echo
 ls /mnt/t/etc/saintos/firewall.d/
 ls /mnt/t/usr/lib/systemd/system/sshd.service && echo "sshd installed"
+echo "presets trigger: $(sudo ls /mnt/t/var/lib/moss/triggers/presets 2>/dev/null | wc -l) units noted as met; greetd: $(sudo test -e /mnt/t/var/lib/moss/triggers/presets/system-greetd.service && echo noted || echo NOT noted)"
+sudo cat /mnt/t/etc/systemd/system-preset/20-saintos-install.preset 2>/dev/null || echo "no SSH preset"
 sudo moss -D /mnt/t state list 2>&1 | tail -n 6
 efibootmgr 2>/dev/null | head -n 8
 
 h "newest files onto the installed system too"
 T=/tmp/saintos-overlay.tar.gz
-sudo tar -xzf "$T" -C /mnt/t --no-same-owner --no-overwrite-dir && echo "extracted $(tar -tzf "$T" | grep -vc '/$') files"
-tar -tzf "$T" | grep -v '/$' | grep -E '^(usr/bin/|usr/libexec/saintos/|usr/lib/systemd/user-environment-generators/)' |
-    sed 's|^|/mnt/t/|' | xargs -r sudo chmod 0755
-sudo ln -sf saintctl /mnt/t/usr/bin/saint
-# What the full ISO's systemctl preset-all switches on, for the units this older ISO didn't have yet.
-if [ -x /mnt/t/usr/bin/nft ] || [ -x /mnt/t/usr/sbin/nft ]; then sudo systemctl --root=/mnt/t enable saintos-firewall.service 2>&1 | tail -n 2
-else echo "no nft in this image: the firewall stays off (the full ISO has nftables)"; fi
-sudo systemctl --root=/mnt/t --global enable saintos-config.path 2>&1 | tail -n 2
+# Only with an overlay (vmtest/prepare.sh overlay). Without one the test is of the ISO exactly as built: nothing
+# below makes up for what it lacks.
+if [ -s "$T" ]; then
+    # Not the files saint-install writes or removes for the installed system (the login, the live session's sudo rule):
+    # the overlay holds the live ISO's versions.
+    KEEP=(--exclude=etc/greetd/config.toml --exclude=etc/sudoers.d/live)
+    sudo tar -xzf "$T" -C /mnt/t --no-same-owner --no-overwrite-dir "${KEEP[@]}" && echo "extracted $(tar -tzf "$T" | grep -vc '/$') files (less the installer's own)"
+    # The user was made from this older ISO's /etc/skel: give the home the newest dotfiles, as the full ISO would.
+    home="$(sudo find /mnt/t/home -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+    if [ -n "$home" ]; then
+        owner="$(sudo stat -c %u:%g "$home")"
+        sudo cp -a /mnt/t/etc/skel/.config/. "$home/.config/" && sudo chown -R "$owner" "$home/.config" && echo "home dotfiles refreshed from the new skel"
+    fi
+    tar -tzf "$T" | grep -v '/$' | grep -E '^(usr/bin/|usr/libexec/saintos/|usr/lib/systemd/user-environment-generators/)' |
+        sed 's|^|/mnt/t/|' | xargs -r sudo chmod 0755
+    sudo ln -sf saintctl /mnt/t/usr/bin/saint
+    # What the full ISO's systemctl preset-all switches on, for the units this older ISO didn't have yet.
+    if [ -x /mnt/t/usr/bin/nft ] || [ -x /mnt/t/usr/sbin/nft ]; then sudo systemctl --root=/mnt/t enable saintos-firewall.service 2>&1 | tail -n 2
+    else echo "no nft in this image: the firewall stays off (the full ISO has nftables)"; fi
+    sudo systemctl --root=/mnt/t --global enable saintos-config.path 2>&1 | tail -n 2
+else
+    echo "no overlay: the installed system is the ISO as built"
+fi
+grep -q 'user = "live"' /mnt/t/etc/greetd/config.toml && echo "FAIL greetd still logs in the live user" || echo "greetd: the installer's login kept"
+[ -e /mnt/t/etc/sudoers.d/live ] && echo "FAIL the live sudo rule is back" || echo "no live sudo rule"
+echo "enabled at install: $(sudo systemctl --root=/mnt/t is-enabled saintos-firewall.service greetd.service sshd.service 2>&1 | tr '\n' ' ')"
 sync; sudo umount -R /mnt/t && echo "unmounted"
 
 h "done: powering off"

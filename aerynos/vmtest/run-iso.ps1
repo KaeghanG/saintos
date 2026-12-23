@@ -19,7 +19,50 @@ if ((State) -notmatch '"poweroff"|"aborted"') { throw "$Vm is not powered off ($
 $tag = [IO.Path]::GetFileNameWithoutExtension($Result)
 Remove-Item (Join-Path $res $Result) -ErrorAction SilentlyContinue
 
+# After an install, the firmware boots the installed disk's "Linux Boot Manager" before the CD-ROM: put the CD-ROM
+# first again. The firmware also forgets the CD-ROM's entry after a start with the drive empty, and adds it back
+# (last) the next time it starts with a disc in. Returns "first" when the CD-ROM now boots first, "none" when the
+# firmware has no entry for it.
+function Iso-First {
+    $tmp = Join-Path $env:TEMP "saintos-vmtest-nvram"
+    New-Item -ItemType Directory -Force $tmp | Out-Null
+    $of = Join-Path $tmp "BootOrder.bin"
+    Remove-Item $of -ErrorAction SilentlyContinue
+    & $vb modifynvram $Vm queryvar --name=BootOrder --filename=$of | Out-Null
+    if (-not (Test-Path $of)) { return "none" }
+    $order = [IO.File]::ReadAllBytes($of)
+    $ids = @(for ($i = 0; $i -lt $order.Length; $i += 2) { [BitConverter]::ToUInt16($order, $i) })
+    $cd = $null
+    foreach ($id in $ids) {
+        $name = "Boot{0:X4}" -f $id
+        $f = Join-Path $tmp "$name.bin"
+        Remove-Item $f -ErrorAction SilentlyContinue
+        & $vb modifynvram $Vm queryvar --name=$name --filename=$f | Out-Null
+        if (-not (Test-Path $f)) { continue }
+        $b = [IO.File]::ReadAllBytes($f)
+        $end = 6
+        while ($end + 1 -lt $b.Length -and ($b[$end] -ne 0 -or $b[$end + 1] -ne 0)) { $end += 2 }
+        if ([Text.Encoding]::Unicode.GetString($b, 6, $end - 6) -like "*CD-ROM*") { $cd = $id; break }
+    }
+    if ($null -eq $cd) { return "none" }
+    if ($ids[0] -eq $cd) { return "first" }
+    $new = @($cd) + @($ids | Where-Object { $_ -ne $cd })
+    $bytes = New-Object byte[] ($new.Count * 2)
+    for ($i = 0; $i -lt $new.Count; $i++) { [BitConverter]::GetBytes([uint16]$new[$i]).CopyTo($bytes, $i * 2) }
+    [IO.File]::WriteAllBytes($of, $bytes)
+    & $vb modifynvram $Vm changevar --name=BootOrder --filename=$of | Out-Null
+    "CD-ROM moved to the front of the boot order" | Out-Host
+    "first"
+}
 & $vb storageattach $Vm --storagectl SATA --port 0 --device 0 --type dvddrive --medium $Iso | Out-Null
+if ((Iso-First) -ne "first") {
+    "no CD-ROM boot entry (the VM last started with its drive empty): a short start lets the firmware add it back"
+    & $vb startvm $Vm --type headless | Out-Null
+    Start-Sleep 5
+    & $vb controlvm $Vm poweroff | Out-Null
+    for ($i = 0; $i -lt 30 -and (State) -notmatch '"poweroff"'; $i++) { Start-Sleep 2 }
+    if ((Iso-First) -ne "first") { "still no CD-ROM boot entry: stopping rather than typing into whatever boots"; exit 1 }
+}
 & $vb startvm $Vm --type headless | Out-Null
 "started at $(Get-Date -Format HH:mm:ss)"
 Start-Sleep 30; Shot "$tag-boot"

@@ -85,7 +85,7 @@ fetch_and_install() {   # TAG
 
 gpu_line() {
     if [ -e /sys/module/nvidia ]; then echo "GPU: NVIDIA (CUDA), driver $(cat /sys/module/nvidia/version 2>/dev/null)"
-    elif lspci 2>/dev/null | grep -qiE 'vga.*nvidia|3d.*nvidia'; then echo "GPU: an NVIDIA GPU without its driver loaded: Ollama will use the CPU"
+    elif grep -qiE 'vga.*nvidia|3d.*nvidia' < <(lspci 2>/dev/null); then echo "GPU: an NVIDIA GPU without its driver loaded: Ollama will use the CPU"
     else echo "GPU: no NVIDIA GPU: Ollama uses the CPU (slower, works)"; fi
 }
 

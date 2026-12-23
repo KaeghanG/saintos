@@ -57,6 +57,14 @@ saintos {
 }
 KDL
 cp -L /etc/resolv.conf "${BROOT}/etc/resolv.conf" 2>/dev/null || true
+# boulder's moss keeps its own copy of each repository's index and never notices that /extra's changed (a package
+# built since, such as linux-saintos for the NVIDIA modules: "no package found"). Drop its copy of the local
+# repository so it reads it again; the CDN's copy (it has an index-uri) stays.
+for d in "${BROOT}"/var/cache/boulder/moss/.moss/repo/*/; do
+    [ -d "$d" ] || continue
+    if [ -f "${d}index-uri" ] && ! grep -q 'file:///extra/' "${d}index-uri"; then continue; fi
+    rm -rf "${d:?}"
+done
 
 echo ">>> Building ${NAME} with boulder (log: ${STAGE}/build.log) ..."
 set +e
@@ -84,5 +92,7 @@ for s in "${stones[@]}"; do
     esac
 done
 moss index -i "${EXTRA}" >/dev/null
+# boulder leaves this build's tree and build root behind (the kernel's are over 40 GB); the packages are saved above.
+rm -rf "${BROOT:?}/var/cache/boulder/build/${NAME:?}-"* "${BROOT:?}/var/cache/boulder/root/${NAME:?}-"*
 ls -l "${EXTRA}"
 echo ">>> ${NAME} ready; the next build-iso.sh (or build-package.sh) puts it in the image's repository."

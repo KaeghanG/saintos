@@ -2,14 +2,26 @@
 # SaintOS installed-system test, over SSH from the host:
 #   scp installed-test.sh vm:  then  ssh vm 'bash installed-test.sh PART'  with the user's password on stdin (sudo)
 # PART: health (boot, services, every saintctl command), update (a real update from a test channel the host serves,
-# that it never goes backwards, then rollback), after-reboot (the updated system boots and is healthy).
+# that it never goes backwards, then rollback), after-reboot (the updated system boots and is healthy), dualboot
+# (installed next to Windows: Windows in the boot menu, then restarts into it once), after-windows (that restart went
+# through Windows' loader, and SaintOS came back by default).
 # Results: ~/saint-installed-PART.txt, uploaded to the host's results folder.
 PART="${1:-health}"
 IFS= read -r PW
-printf '%s\n' "$PW" | sudo -S -p "" -v 2>/dev/null || { echo "sudo with the given password failed"; exit 1; }
+# Over SSH there is no terminal, so sudo (sudo-rs on aerynOS) keys "recently authenticated" to the parent process:
+# subshells and saintctl's own sudo calls would be asked again, and fail. For the test only: no password for this
+# user (a sudoers drop-in, checked before it counts and removed when the test ends).
+DROPIN=/etc/sudoers.d/zz-saintos-vmtest
+printf '%s\n' "$PW" | sudo -S -p "" sh -c "echo '$(id -un) ALL=(ALL:ALL) NOPASSWD: ALL' > $DROPIN.new && chmod 0440 $DROPIN.new && visudo -cqf $DROPIN.new && mv -f $DROPIN.new $DROPIN || { rm -f $DROPIN.new; exit 1; }" \
+    || { echo "sudo with the given password failed"; exit 1; }
 unset PW
-( while sleep 45; do sudo -n -v 2>/dev/null || exit; done ) & KEEP=$!
-trap 'kill $KEEP 2>/dev/null' EXIT
+trap 'sudo -n rm -f $DROPIN' EXIT
+# Test VMs only, and kept: the journal goes to disk every 2 s instead of every 5 minutes, so a boot or shutdown that
+# hangs (and gets power-cycled) leaves its last lines behind.
+JSYNC=/etc/systemd/journald.conf.d/zz-vmtest-sync.conf
+if [ ! -s "$JSYNC" ]; then
+    sudo -n sh -c "mkdir -p ${JSYNC%/*} && printf '[Journal]\nSyncIntervalSec=2s\n' > $JSYNC" && sudo -n systemctl restart systemd-journald
+fi
 export XDG_RUNTIME_DIR="/run/user/$(id -u)" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u)/bus"
 OUT=~/saint-installed-$PART.txt
 exec > >(tee "$OUT") 2>&1 < /dev/null
@@ -18,6 +30,21 @@ h() { echo; echo "=== $*"; }
 ok() { local n="$1"; shift; if eval "$@" >/dev/null 2>&1; then echo "PASS $n"; P=$((P + 1)); else echo "FAIL $n   ($*)"; F=$((F + 1)); fi; }
 kv() { sed -n "s/^$2=//p" <<< "$1" | head -n 1; }
 HOST=http://10.0.2.2:8765
+# Services that must stay as the installer left them through updates (moss's presets trigger once undid them all).
+enabled() { [ "$(systemctl ${2:+$2} is-enabled "$1" 2>/dev/null)" = enabled ]; }
+units_as_installed() {
+    ok greetd-enabled "enabled greetd.service"
+    ok sshd-enabled "enabled sshd.service"
+    ok kmscon-not-on-tty1 "! enabled kmsconvt@tty1.service"
+    ok update-check-timer-enabled "enabled saintos-update-check.timer"
+    ok light-timer-enabled "enabled saintos-light.timer --global"
+    ok config-path-enabled "enabled saintos-config.path --global"
+    ok polkit-agent-enabled "enabled hyprpolkitagent.service --global"
+    if command -v nft >/dev/null; then
+        ok firewall-enabled "enabled saintos-firewall.service"
+        ok firewall-running "systemctl is-active -q saintos-firewall.service"
+    fi
+}
 done_() { echo; echo "installed-$PART: $P passed, $F failed"; sleep 1; curl -s -T "$OUT" "$HOST/results/installed-$PART.txt" >/dev/null; }
 
 health() {
@@ -29,6 +56,11 @@ health() {
     echo "system: $(systemctl is-system-running 2>&1)"
     systemctl --failed --no-legend --plain
     ok no-failed-system-units '[ -z "$(systemctl --failed --no-legend --plain)" ]'
+    # Installs from before saint-install set fsck pass 2 for them skip this (their fstab says pass 0).
+    if awk '$2 == "/efi" && $6 == 2 { f = 1 } END { exit !f }' /etc/fstab; then
+        ok boot-partitions-checked-by-fsck "awk '(\$2 == \"/efi\" || \$2 == \"/boot\") && \$6 != 2 { bad = 1 } END { exit bad }' /etc/fstab"
+        ok boot-partitions-clean "[ -z \"\$(sudo -n journalctl -b -k -q --no-pager -g 'FAT-fs .*not properly unmounted' 2>/dev/null)\" ]"
+    fi
     echo "user: $(systemctl --user is-system-running 2>&1)"
     systemctl --user --failed --no-legend --plain
     ok no-failed-user-units '[ -z "$(systemctl --user --failed --no-legend --plain)" ]'
@@ -41,11 +73,13 @@ health() {
     swapon --show; zramctl 2>/dev/null
     sudo bootctl status --no-pager 2>/dev/null | grep -E 'Firmware:|Secure Boot|Product:|Current Boot Loader|Default Boot Loader' -A0
     sudo bootctl list --no-pager 2>/dev/null | grep -E 'title|id:|version|default' | head -n 12
-    echo "hostname: $(hostname)  tz: $(timedatectl show -p Timezone --value)  user: $(id -nG)"
-    ok hostname-set '[ "$(hostname)" = saint-vm ]'
+    echo "hostname: $(cat /proc/sys/kernel/hostname)  tz: $(timedatectl show -p Timezone --value)  user: $(id -nG)"
+    ok hostname-set '[ "$(cat /proc/sys/kernel/hostname)" = saint-vm ]'
     ok timezone-set '[ "$(timedatectl show -p Timezone --value)" = America/Chicago ]'
     ok user-in-wheel 'id -nG | grep -qw wheel'
     ok sshd-running 'systemctl is-active sshd'
+    ok presets-trigger-records "[ -e /var/lib/moss/triggers/presets/system-greetd.service ] && [ -e /var/lib/moss/triggers/presets/user-saintos-light.timer ]"
+    units_as_installed
 
     h "desktop session (LOGIN=lock: the desktop starts, locked)"
     ps -u "$(id -u)" -o comm= | sort | uniq -c | sort -rn | head -n 25
@@ -71,6 +105,18 @@ health() {
         echo "--- saintctl $c (exit $rc)"; head -n 8 <<< "$out" | cut -c1-160
     done
 
+    h "firewall"
+    if command -v nft >/dev/null; then
+        ok firewall-active 'systemctl is-active -q saintos-firewall.service'
+        ok firewall-table-loaded 'sudo nft list table inet saintos'
+        ok firewall-lets-ssh-in '[ -e /etc/saintos/firewall.d/ssh.nft ]'   # the install was asked for SSH (SSH_KEY)
+        ok firewall-allow-preset 'sudo saintctl firewall allow localsend && sudo nft list chain inet saintos allow | grep -q 53317'
+        ok firewall-deny-preset 'sudo saintctl firewall deny localsend && ! sudo nft list chain inet saintos allow | grep -q 53317'
+        sudo nft list chain inet saintos allow 2>&1 | head -n 20
+    else
+        echo "no nft in this image: no firewall"
+    fi
+
     h "hardware check"
     saintctl hwcheck --save ~/hwcheck-installed.txt; echo "hwcheck exit: $?"
     curl -s -T ~/hwcheck-installed.txt "$HOST/results/hwcheck-installed.txt" >/dev/null
@@ -92,7 +138,8 @@ update() {
     printf '%s\n' "CHANNEL=testing" "REPO_URL=$HOST/repo-%s" | sudo tee /etc/saintos/update.conf
     chk="$(/usr/libexec/saintos/update-channel check)"; echo "$chk"
     want="$(curl -fsS "$HOST/repo-testing/latest.txt" | sed -n 's/^RELEASE=//p')"
-    ok channel-sees-newer '[ "$(kv "$chk" STATE)" = newer ] && [ "$(kv "$chk" ACTION)" = add ]'
+    # ACTION=add the first time; none when an earlier run already added the online repository (REPO=on)
+    ok channel-sees-newer '[ "$(kv "$chk" STATE)" = newer ] && { [ "$(kv "$chk" ACTION)" = add ] || { [ "$(kv "$chk" ACTION)" = none ] && [ "$(kv "$chk" REPO)" = on ]; }; }'
     saintctl update status
     saintctl update --check 2>&1 | head -n 20
 
@@ -109,6 +156,8 @@ update() {
     chk="$(/usr/libexec/saintos/update-channel check)"
     ok now-up-to-date '[ "$(kv "$chk" STATE)" = same ]'
     ok update-channel-tool-installed '[ -x /usr/libexec/saintos/update-channel ]'
+    h "services after the update: as the installer left them"
+    units_as_installed
     sudo bootctl list --no-pager 2>/dev/null | grep -E 'title|version' | head -n 6
 
     h "the channel disappears: SaintOS must not go back to the ISO's older build"
@@ -138,6 +187,43 @@ update() {
     echo "reboot next, then: after-reboot"
 }
 
+# The boot loader's own records (UTF-16 EFI variables, readable without root).
+efivar() {
+    local f=/sys/firmware/efi/efivars/$1-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f
+    [ -r "$f" ] || return 1
+    python3 -c 'import sys
+print("\n".join(e for e in open(sys.argv[1], "rb").read()[4:].decode("utf-16-le", "replace").split("\0") if e))' "$f"
+}
+dualboot() {
+    h "the disk"
+    lsblk -o NAME,SIZE,FSTYPE,PARTTYPENAME
+    # Microsoft reserved, basic data (C:) and the recovery partition, by type
+    ok windows-partitions-there '[ "$(lsblk -nlo PARTTYPE | grep -ciE "^(e3c9e316-0b5c-4db8-817d-f92df00215ae|ebd0a0a2-b9e5-4433-87c0-68b6b72699c7|de94bba4-06d1-4d40-a16a-bfd50179d6ac)$")" = 3 ]'
+    h "the boot menu (as systemd-boot reported it at this start)"
+    efivar LoaderEntries
+    ok windows-in-boot-menu 'efivar LoaderEntries | grep -qx auto-windows'
+    ok saintos-is-default 'efivar LoaderEntryDefault | grep -q "^aerynos-" || efivar LoaderEntrySelected | grep -q "^aerynos-"'
+    # dualboot.sh marks the stand-in Windows loader (a systemd-boot copy): it reports "systemd-boot WWWWW"
+    efivar LoaderInfo
+    ok started-by-saintos-loader '! efivar LoaderInfo | grep -q "systemd-boot W"'
+    h "saintctl windows, newest version (from the overlay)"
+    curl -fsS "$HOST/overlay.tar.gz" -o /tmp/ov.tar.gz && sudo tar -xzf /tmp/ov.tar.gz -C / --no-same-owner --no-overwrite-dir \
+        usr/libexec/saintos/cmd/windows usr/bin/saintctl && echo "updated"
+    saintctl windows 2>&1
+    ok restart-check 'saintctl windows restart --check'
+    ok status-mentions-restart 'saintctl windows 2>&1 | grep -q "saintctl windows restart"'
+    ok menu-offers-restart 'grep -q "Restart into Windows" /usr/bin/saintctl'
+}
+after_windows() {
+    h "which loader started this boot"
+    # systemd-boot started Windows' loader, the stand-in (a marked systemd-boot copy), which started SaintOS.
+    # LoaderInfo is set by the last loader to run; LoaderImageIdentifier keeps the first one's.
+    efivar LoaderInfo; efivar LoaderImageIdentifier; efivar LoaderEntrySelected
+    ok windows-loader-ran 'efivar LoaderInfo | grep -q "systemd-boot W"'
+    ok one-shot-used-up '[ ! -e /sys/firmware/efi/efivars/LoaderEntryOneShot-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f ]'
+    ok back-in-saintos 'efivar LoaderEntrySelected | grep -q "^aerynos-"'
+    ok desktop-again 'systemctl is-active -q greetd.service'
+}
 after_reboot() {
     h "the updated system after a reboot"
     uname -r; cat /usr/share/saintos/build-info
@@ -146,6 +232,7 @@ after_reboot() {
     systemctl --failed --no-legend --plain
     ok no-failed-system-units '[ -z "$(systemctl --failed --no-legend --plain)" ]'
     ok no-failed-user-units '[ -z "$(systemctl --user --failed --no-legend --plain)" ]'
+    units_as_installed
     ok niri-running 'pgrep -u "$(id -u)" -x niri'
     ok waybar-running 'pgrep -u "$(id -u)" -x waybar'
     saintctl update status
@@ -155,6 +242,12 @@ after_reboot() {
 
 case "$PART" in
     health) health ;; update) update ;; after-reboot) after_reboot ;;
-    *) echo "PART: health | update | after-reboot"; exit 2 ;;
+    dualboot) dualboot ;; after-windows) after_windows ;;
+    # The kernel benchmark (bench.sh), as root: saintctl mode switches through polkit only for someone at the machine.
+    # Detached, as the loaded tests can starve SSH long enough to drop it; bench.sh sends its result to the host.
+    bench-*) h "kernel benchmark ${PART#bench-}"
+        sudo setsid nohup bash -c "curl -fsS $HOST/bench.sh | bash -s ${PART#bench-}" > /dev/null 2>&1 < /dev/null &
+        sleep 2; echo "started; the result goes to the host as bench-${PART#bench-}.txt" ;;
+    *) echo "PART: health | update | after-reboot | dualboot | after-windows | bench-TAG"; exit 2 ;;
 esac
 done_

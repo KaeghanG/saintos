@@ -50,7 +50,7 @@ command -v flatpak >/dev/null 2>&1 || die "flatpak isn't installed"
 app_id() { printf '%s\n' "$APPS" | awk -F'|' -v n="$1" '$1 == n { print $2 }'; }
 
 ensure_flathub() {
-    flatpak remotes --user --columns=name 2>/dev/null | grep -qx flathub && return 0
+    grep -qx flathub < <(flatpak remotes --user --columns=name 2>/dev/null) && return 0
     echo "Adding Flathub for your user..."
     flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo || die "couldn't add Flathub"
 }

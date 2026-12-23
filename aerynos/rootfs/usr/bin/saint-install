@@ -93,7 +93,7 @@ done < <(lsblk -dn -o NAME,SIZE,MODEL -e 1,7,11,252 2>/dev/null | awk '$1 !~ /^(
 [ ${#items[@]} -gt 0 ] || die "No disk to install on (the USB stick you started from isn't offered)."
 if [ -n "$AUTO" ]; then
     DISK="$(aval DISK)"
-    printf '%s\n' "${items[@]}" | grep -qxF -- "$DISK" || die "DISK=$DISK isn't a disk this installer can use (offered: $(printf '%s ' "${items[@]}" | tr -s ' '))"
+    grep -qxF -- "$DISK" < <(printf '%s\n' "${items[@]}") || die "DISK=$DISK isn't a disk this installer can use (offered: $(printf '%s ' "${items[@]}" | tr -s ' '))"
 else
     DISK="$(whiptail --title "$TITLE" --menu "Which disk?" 18 72 8 "${items[@]}" 3>&1 1>&2 2>&3)" || exit 0
 fi
@@ -194,7 +194,7 @@ fi
 summary="$what\n\nFilesystem: $FS\nUser: $USERNAME ($FULLNAME)\nComputer name: $HOSTNAME_NEW\nTime zone: $TZ_NEW\nLogin: $LOGIN"
 if [ -n "$AUTO" ]; then
     [ "$MODE" != erase ] || [ "$(aval CONFIRM)" = ERASE ] || die "MODE=erase needs CONFIRM=ERASE in the answers file"
-    printf '%b\n' "$summary" | sed 's/^/saint-install: /'
+    printf '%b\n' "$summary" | sed '/./s/^/saint-install: /'
 elif [ "$MODE" = erase ]; then
     ans="$(whiptail --title "$TITLE" --inputbox "$summary\n\nType ERASE to confirm:" 18 78 3>&1 1>&2 2>&3)" || exit 0
     [ "$ans" = ERASE ] || { whiptail --title "$TITLE" --msgbox "Not confirmed. Nothing was changed." 8 50; exit 0; }
@@ -333,6 +333,10 @@ if [ -n "${SSH_KEY:-}" ]; then
     chmod 0600 "$TARGET/home/$USERNAME/.ssh/authorized_keys"
     in_target chown -R "$USERNAME:$USERNAME" "/home/$USERNAME/.ssh"
     in_target systemctl enable sshd.service || log "enabling sshd failed"
+    # A preset of your own (it outranks the system's "sshd off"), so a later systemctl preset keeps it on too.
+    mkdir -p "$TARGET/etc/systemd/system-preset"
+    printf '%s\n' "# saint-install: you asked for SSH (SSH_KEY). Delete this file and run systemctl disable --now sshd to stop it." \
+        "enable sshd.service" > "$TARGET/etc/systemd/system-preset/20-saintos-install.preset"
     # Through the SaintOS firewall from the local network only (saintctl firewall deny ssh shuts it again).
     mkdir -p "$TARGET/etc/saintos/firewall.d" && : > "$TARGET/etc/saintos/firewall.d/ssh.nft"
     log "SSH key added for $USERNAME, sshd enabled, firewall lets SSH in from the local network"
@@ -369,6 +373,19 @@ user = "greeter"
 EOF
 fi
 
+# moss's presets trigger sets a service to its preset the first time it meets one, at the next moss transaction (the
+# first update). Note every unit here as met, or that update would undo what's set up above: the desktop at boot,
+# SSH, SaintOS's timers. Services that arrive later still get a preset (40-saintos.preset).
+seen="$TARGET/var/lib/moss/triggers/presets"
+mkdir -p "$seen"
+for kind in system user; do
+    for f in "$TARGET"/usr/lib/systemd/"$kind"/*.{automount,mount,service,slice,socket,target,timer}; do
+        [ -e "$f" ] || [ -L "$f" ] || continue
+        : > "$seen/$kind-${f##*/}"
+    done
+done
+log "noted $(ls "$seen" | wc -l) units as met by moss's presets trigger"
+
 # Filesystems.
 puuid() { blkid -s PARTUUID -o value "$1"; }
 {
@@ -379,8 +396,10 @@ puuid() { blkid -s PARTUUID -o value "$1"; }
     else
         echo "PARTUUID=$(puuid "$ROOT") / $FS defaults,noatime 0 1"
     fi
-    echo "PARTUUID=$(puuid "$ESP") /efi vfat defaults,umask=0077 0 0"
-    echo "PARTUUID=$(puuid "$XBOOT") /boot vfat defaults,umask=0077 0 0"
+    # fsck pass 2: a power cut leaves FAT marked dirty, and only fsck.fat repairs it and clears the mark (Linux keeps
+    # it otherwise, and warns at every start).
+    echo "PARTUUID=$(puuid "$ESP") /efi vfat defaults,umask=0077 0 2"
+    echo "PARTUUID=$(puuid "$XBOOT") /boot vfat defaults,umask=0077 0 2"
 } > "$TARGET/etc/fstab"
 
 # Boot: systemd-boot on the EFI partition, kernels and boot entries on XBOOTLDR (moss's blsforme).
