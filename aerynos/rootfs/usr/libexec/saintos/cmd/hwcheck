@@ -1,0 +1,281 @@
+#!/bin/bash
+# summary: Will this machine work with SaintOS? Checks every part: run it from the live USB before you install
+#
+# saintctl hwcheck               graphics, screen, Wi-Fi, Bluetooth, sound, touchpad, camera, battery, brightness,
+#                                sleep, disks (Windows, BitLocker, free space), missing firmware, devices with no driver
+# saintctl hwcheck --save FILE   also write the report and the full hardware list to FILE (to keep or share)
+# saintctl hwcheck --suspend     also test sleep for real: suspends for 20 seconds, wakes by itself, checks after
+#
+# It only reads: nothing changes on the machine (--suspend excepted). The verdict at the end: READY, READY WITH
+# NOTES (works; read the notes), or NOT READY (something important doesn't work yet: the line says what).
+set -uo pipefail
+. /usr/libexec/saintos/lib.sh
+
+SYS="${SAINTOS_SYS:-/sys}"
+PROC="${SAINTOS_PROC:-/proc}"
+SAVE="" SUSPEND=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --save) SAVE="${2:-}"; [ -n "$SAVE" ] || die "--save needs a file name"; shift ;;
+        --suspend) SUSPEND=1 ;;
+        -h|--help|help) sed -n '3,/^set -uo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
+        *) die "saintctl hwcheck [--save FILE] [--suspend]" ;;
+    esac
+    shift
+done
+
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then G=$'\033[32m' Y=$'\033[33m' R=$'\033[31m' B=$'\033[1m' N=$'\033[0m'; else G="" Y="" R="" B="" N=""; fi
+NOK=0 NWARN=0 NBAD=0
+REPORT=""
+out() { REPORT+="$1"$'\n'; printf '%s\n' "$1"; }
+section() { out ""; out "${B}$1${N}"; }
+ok()   { NOK=$((NOK + 1));   out "  ${G}[OK]${N}    $1"; }
+warn() { NWARN=$((NWARN + 1)); out "  ${Y}[NOTE]${N}  $1"; }
+bad()  { NBAD=$((NBAD + 1)); out "  ${R}[NO]${N}    $1"; }
+info() { out "          $1"; }
+
+pci_name() {   # BUS-ID: lspci's description, or the vendor:device numbers
+    local n; n="$(lspci -s "$1" 2>/dev/null | cut -d' ' -f2- | sed 's/^[^:]*: //')"
+    [ -n "$n" ] && echo "$n" || echo "PCI $(cat "$SYS/bus/pci/devices/$1/vendor" 2>/dev/null):$(cat "$SYS/bus/pci/devices/$1/device" 2>/dev/null)"
+}
+pci_driver() { local d; d="$(readlink "$SYS/bus/pci/devices/$1/driver" 2>/dev/null)"; echo "${d##*/}"; }
+pci_class() { cat "$SYS/bus/pci/devices/$1/class" 2>/dev/null; }
+
+# ── the machine ───────────────────────────────────────────────────────────────
+vendor="$(cat "$SYS/class/dmi/id/sys_vendor" 2>/dev/null)"; product="$(cat "$SYS/class/dmi/id/product_name" 2>/dev/null)"
+out "${B}SaintOS hardware check${N}: ${vendor:-unknown maker} ${product:-unknown model}"
+out "BIOS $(cat "$SYS/class/dmi/id/bios_version" 2>/dev/null) ($(cat "$SYS/class/dmi/id/bios_date" 2>/dev/null)), kernel $(uname -r)"
+
+section "Firmware and processor"
+if [ -d "$SYS/firmware/efi" ]; then
+    ok "UEFI boot"
+    sb="$(od -An -t u1 -j4 -N1 "$SYS"/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c 2>/dev/null | tr -d ' ')"
+    if [ "$sb" = 1 ]; then bad "Secure Boot is on: SaintOS doesn't support it yet. Turn it off in the BIOS setup (have your BitLocker recovery key first, see Disks)"
+    else ok "Secure Boot is off"; fi
+else
+    bad "started in legacy BIOS mode: SaintOS installs for UEFI only. Choose the USB stick's UEFI entry in the boot menu"
+fi
+cpu="$(sed -n 's/^model name[[:space:]]*: //p' "$PROC/cpuinfo" | head -n 1)"
+threads="$(grep -c '^processor' "$PROC/cpuinfo")"
+flags=" $(sed -n 's/^flags[[:space:]]*: //p' "$PROC/cpuinfo" | head -n 1) "
+v3=1; for f in avx2 bmi2 fma movbe f16c; do case "$flags" in *" $f "*) ;; *) v3=0 ;; esac; done
+if [ "$v3" = 1 ]; then ok "${cpu:-CPU}, $threads threads: the speed kernel runs on it (x86-64-v3)"
+else warn "${cpu:-CPU}, $threads threads: too old for the speed kernel (no x86-64-v3); the standard kernel runs fine"; fi
+mem_kb="$(sed -n 's/^MemTotal:[[:space:]]*\([0-9]*\).*/\1/p' "$PROC/meminfo")"
+mem_gb=$(( (${mem_kb:-0} + 524288) / 1048576 ))
+if [ "$mem_gb" -ge 8 ]; then ok "$mem_gb GB memory"; else warn "$mem_gb GB memory: games want 16 GB; the desktop is fine"; fi
+
+# ── graphics ──────────────────────────────────────────────────────────────────
+section "Graphics"
+gpus=0 nv_bus="" igpu=0
+for d in "$SYS"/bus/pci/devices/*; do
+    [ -e "$d/class" ] || continue
+    bus="${d##*/}"; cls="$(pci_class "$bus")"
+    case "$cls" in 0x0300*|0x0302*|0x0380*) ;; *) continue ;; esac
+    gpus=$((gpus + 1)); drv="$(pci_driver "$bus")"; name="$(pci_name "$bus")"; ven="$(cat "$d/vendor" 2>/dev/null)"
+    case "$ven:$drv" in
+        0x10de:nvidia) nv_bus="$bus"
+            ver="$(cat "$SYS/module/nvidia/version" 2>/dev/null)"
+            ok "$name: NVIDIA driver ${ver:-loaded}" ;;
+        0x10de:nouveau) bad "$name: running on nouveau, not the NVIDIA driver (games would be slow). Report this: the NVIDIA driver should load" ;;
+        0x10de:*) bad "$name: no driver. The NVIDIA driver didn't load (journalctl -k | grep -i nvrm says why)" ;;
+        0x8086:i915|0x8086:xe) igpu=1; ok "$name: Intel graphics ($drv)" ;;
+        0x1002:amdgpu) igpu=1; ok "$name: AMD graphics (amdgpu)" ;;
+        0x15ad:*|0x80ee:*|0x1234:*|0x1af4:*) warn "$name: a virtual machine's display ($drv): this check means more on the real machine" ;;
+        *) if [ -n "$drv" ]; then ok "$name ($drv)"; else bad "$name: no driver"; fi ;;
+    esac
+done
+[ "$gpus" -gt 0 ] || bad "no graphics device found"
+if [ -n "$nv_bus" ] && [ "$igpu" = 1 ]; then
+    if systemctl is-active --quiet switcheroo-control 2>/dev/null; then ok "hybrid graphics (Optimus): the desktop on the built-in GPU, games on NVIDIA (saintctl gpu)"
+    else warn "hybrid graphics (Optimus), but switcheroo-control isn't running: games may start on the slower GPU"; fi
+    rpm="$(cat "$SYS/bus/pci/devices/$nv_bus/power/control" 2>/dev/null)"
+    [ "$rpm" = auto ] && ok "the NVIDIA GPU can sleep when nothing uses it (battery life)" || warn "the NVIDIA GPU is kept awake (power/control=${rpm:-?}): shorter battery life"
+fi
+if [ -n "$nv_bus" ] && command -v nvidia-smi >/dev/null; then
+    smi="$(timeout 15 nvidia-smi --query-gpu=name,memory.total,power.max_limit --format=csv,noheader 2>/dev/null | head -n 1)"
+    [ -n "$smi" ] && info "nvidia-smi: $smi" || warn "nvidia-smi can't talk to the GPU"
+fi
+
+section "Screens"
+screens=0
+for c in "$SYS"/class/drm/card*-*; do
+    [ "$(cat "$c/status" 2>/dev/null)" = connected ] || continue
+    screens=$((screens + 1)); name="${c##*/}"; name="${name#card*-}"
+    mode="$(head -n 1 "$c/modes" 2>/dev/null)"
+    ok "$name connected${mode:+, up to $mode}"
+done
+[ "$screens" -gt 0 ] || warn "no connected screen found in /sys (fine in some virtual machines)"
+if command -v niri >/dev/null && [ -n "${NIRI_SOCKET:-}" ]; then
+    while IFS= read -r l; do info "${l#"${l%%[![:space:]]*}"}"; done < <(niri msg outputs 2>/dev/null | grep -E '^Output|Current mode|Variable refresh')
+fi
+
+# ── network ───────────────────────────────────────────────────────────────────
+section "Network"
+wifi=0
+for n in "$SYS"/class/net/*; do
+    [ -e "$n/wireless" ] || [ -e "$n/phy80211" ] || continue
+    wifi=$((wifi + 1)); drv="$(readlink "$n/device/driver" 2>/dev/null)"; drv="${drv##*/}"
+    ok "Wi-Fi ${n##*/} (${drv:-driver unknown})"
+done
+eth=0
+for n in "$SYS"/class/net/*; do
+    case "${n##*/}" in lo|wl*|docker*|veth*|virbr*|br-*|tun*|tap*) continue ;; esac
+    [ -e "$n/device" ] || continue
+    [ -e "$n/wireless" ] || [ -e "$n/phy80211" ] && continue
+    eth=$((eth + 1)); ok "wired ${n##*/}"
+done
+if [ "$wifi" = 0 ]; then
+    nic=""
+    for d in "$SYS"/bus/pci/devices/*; do
+        [ "$(pci_class "${d##*/}" | cut -c1-6)" = 0x0280 ] && nic="$(pci_name "${d##*/}") (driver: $(pci_driver "${d##*/}" | sed 's/^$/none/'))"
+    done
+    if [ -n "$nic" ]; then bad "the Wi-Fi card isn't working: $nic"; else warn "no Wi-Fi found"; fi
+fi
+if curl -fsS -o /dev/null --max-time 8 https://cdn.aerynos.dev/ 2>/dev/null || curl -fsS -o /dev/null --max-time 8 https://github.com 2>/dev/null; then ok "online"
+else warn "offline right now (the install doesn't need it; updates do)"; fi
+if ls "$SYS"/class/bluetooth/hci* >/dev/null 2>&1; then ok "Bluetooth"; else warn "no Bluetooth adapter found"; fi
+
+# ── sound, input, camera ──────────────────────────────────────────────────────
+section "Sound, input, camera"
+cards="$(sed -n 's/^ *[0-9]* \[[^]]*\]: //p' "$PROC/asound/cards" 2>/dev/null)"
+if [ -n "$cards" ]; then while IFS= read -r c; do ok "sound: $c"; done <<<"$cards"
+else bad "no sound card: speakers and headphones won't work (journalctl -k | grep -iE 'sof|snd' says why)"; fi
+if command -v wpctl >/dev/null && sinks="$(wpctl status 2>/dev/null | awk '/Sinks:/,/Sources:/' | grep -cE '[0-9]+\. ')" && [ "$sinks" -gt 0 ]; then
+    ok "PipeWire sees $sinks output(s)"
+fi
+devs="$(cat "$PROC/bus/input/devices" 2>/dev/null)"
+grep -qiE '^N: Name=.*(touchpad|trackpad|glidepoint)' <<<"$devs" && ok "touchpad" || warn "no touchpad found (fine on a desktop)"
+grep -qiE '^N: Name=.*keyboard' <<<"$devs" && ok "keyboard" || warn "no keyboard found"
+grep -qiE '^N: Name=.*touchscreen|^N: Name=.*(ELAN|Wacom).*finger' <<<"$devs" && ok "touchscreen"
+cams=""
+for v in "$SYS"/class/video4linux/video*; do [ -e "$v/name" ] && cams+="$(cat "$v/name")"$'\n'; done
+cams="$(printf '%s' "$cams" | sort -u | grep -v '^$')"
+if [ -n "$cams" ]; then ok "camera: $(head -n 1 <<<"$cams")"
+else warn "no camera found (some laptops' cameras, Intel IPU6 ones, don't work on Linux yet)"; fi
+fp="$(lsusb 2>/dev/null | grep -iE '06cb:00|27c6:|138a:|04f3:0c|10a5:|1c7a:' | head -n 1)"
+[ -n "$fp" ] && warn "fingerprint reader: ${fp#*ID } (fprintd may support it; not installed by default)"
+
+# ── power ─────────────────────────────────────────────────────────────────────
+section "Power"
+bat=0
+for b in "$SYS"/class/power_supply/*; do
+    [ "$(cat "$b/type" 2>/dev/null)" = Battery ] || continue
+    [ "$(cat "$b/scope" 2>/dev/null)" = Device ] && continue   # a mouse's or controller's battery
+    bat=1; cap="$(cat "$b/capacity" 2>/dev/null)"; st="$(cat "$b/status" 2>/dev/null)"
+    full="$(cat "$b/energy_full" 2>/dev/null || cat "$b/charge_full" 2>/dev/null)"
+    design="$(cat "$b/energy_full_design" 2>/dev/null || cat "$b/charge_full_design" 2>/dev/null)"
+    health=""; [ -n "$full" ] && [ "${design:-0}" -gt 0 ] && health=", health $((full * 100 / design))%"
+    ok "battery ${b##*/}: ${cap:-?}% ${st:-}${health}"
+    [ -e "$b/charge_control_end_threshold" ] && ok "charge limit supported (saintctl battery limit 80 keeps it healthy)"
+done
+[ "$bat" = 1 ] || info "no battery (a desktop)"
+if ls "$SYS"/class/backlight/* >/dev/null 2>&1; then
+    bl="$(ls "$SYS"/class/backlight | head -n 1)"; ok "screen brightness control ($bl)"
+elif [ "$bat" = 1 ]; then warn "no brightness control found: the brightness keys may not work"; fi
+ms="$(cat "$SYS/power/mem_sleep" 2>/dev/null)"
+case "$ms" in
+    *deep*) ok "sleep: supported ($ms)" ;;
+    *s2idle*) ok "sleep: supported (s2idle, \"modern standby\"; saintctl hwcheck --suspend tries it)" ;;
+    *) [ "$bat" = 1 ] && bad "sleep isn't supported by this kernel/firmware" || warn "sleep isn't offered" ;;
+esac
+
+# ── disks ─────────────────────────────────────────────────────────────────────
+section "Disks"
+# NAME|TYPE|SIZE|FSTYPE|PARTTYPENAME|RM|TRAN|PKNAME (the partition's disk) per line. lsblk's pairs output, because its raw output leaves empty
+# columns blank (fields shift) and writes spaces in names as \x20.
+lsblk_out="$(lsblk -Pbno NAME,TYPE,SIZE,FSTYPE,PARTTYPENAME,RM,TRAN,PKNAME 2>/dev/null | sed -nE \
+    's/^NAME="([^"]*)" TYPE="([^"]*)" SIZE="([^"]*)" FSTYPE="([^"]*)" PARTTYPENAME="([^"]*)" RM="([^"]*)" TRAN="([^"]*)" PKNAME="([^"]*)"$/\1|\2|\3|\4|\5|\6|\7|\8/p')"
+vmd=0; for d in "$SYS"/bus/pci/devices/*; do [ "$(pci_driver "${d##*/}")" = vmd ] && vmd=1; done
+[ "$vmd" = 1 ] && ok "Intel VMD/RST storage mode: SaintOS supports it (the vmd driver is in its boot image)"
+disks=0 windows=0 bitlocker=0 win_disks=" "
+while IFS='|' read -r name type size fstype ptype rm tran pk; do
+    [ "$type" = disk ] || continue
+    case "$name" in zram*|loop*|sr*) continue ;; esac
+    disks=$((disks + 1)); gb=$((size / 1000000000))
+    model="$(cat "$SYS/block/$name/device/model" 2>/dev/null | sed 's/ *$//')"
+    where="internal"; [ "$rm" = 1 ] || [ "$tran" = usb ] && where="removable/USB"
+    ok "$name: ${model:-disk}, $gb GB ($where)"
+done <<<"$lsblk_out"
+[ "$disks" -gt 0 ] || bad "no disk found to install on. If the BIOS has the disk in RAID/Intel RST mode and none shows here, switch it to AHCI (see docs/SWITCHING.md first: Windows needs a step before that change)"
+while IFS='|' read -r name type size fstype ptype rm tran pk; do
+    [ "$type" = part ] || continue
+    win=0
+    case "$fstype" in
+        ntfs) win=1 ;;
+        BitLocker) win=1; bitlocker=1 ;;
+    esac
+    case "$ptype" in "Microsoft reserved"|"Windows recovery environment") win=1 ;; esac
+    # An internal disk with Windows on it (not a USB stick that happens to hold an NTFS partition).
+    if [ "$win" = 1 ] && [ "$rm" != 1 ]; then
+        windows=1
+        [ -n "$pk" ] && case "$win_disks" in *" $pk "*) ;; *) win_disks+="$pk " ;; esac
+    fi
+done <<<"$lsblk_out"
+if [ "$bitlocker" = 1 ]; then
+    warn "a Windows partition is encrypted with BitLocker: write down its recovery key BEFORE changing any BIOS setting (aka.ms/myrecoverykey), or Windows will lock you out"
+elif [ "$windows" = 1 ]; then
+    ok "Windows found, not encrypted"
+fi
+if [ "$windows" = 1 ] && command -v sfdisk >/dev/null; then
+    for name in $win_disks; do
+        free_b="$(sudo -n sfdisk -F "/dev/$name" 2>/dev/null | sed -n 's/^Unpartitioned space.*: .* \([0-9]*\) bytes.*/\1/p' | head -n 1)"
+        [ -n "$free_b" ] || continue
+        free_gb=$((free_b / 1000000000))
+        if [ "$free_gb" -ge 64 ]; then ok "$name has $free_gb GB free outside its partitions: room to install next to Windows"
+        else warn "$name has $free_gb GB free outside its partitions: to install next to Windows, shrink Windows first (Disk Management, in Windows)"; fi
+    done
+fi
+for n in "$SYS"/block/nvme*; do
+    [ -e "$n" ] || continue
+    [ "$(cat "$n/queue/scheduler" 2>/dev/null | grep -o '\[[a-z-]*\]')" != "" ] && info "${n##*/} I/O scheduler: $(grep -o '\[[a-z-]*\]' "$n/queue/scheduler")"
+done
+
+# ── what's missing ────────────────────────────────────────────────────────────
+section "Drivers and firmware"
+fw="$(journalctl -k -b --no-pager 2>/dev/null | grep -oE 'Direct firmware load for [^ ]+ failed|firmware: failed to load [^ ]+' | sort -u)"
+if [ -n "$fw" ]; then while IFS= read -r l; do warn "missing firmware: ${l}"; done <<<"$fw"; else ok "no missing firmware reported by the kernel"; fi
+unclaimed=0
+for d in "$SYS"/bus/pci/devices/*; do
+    bus="${d##*/}"; cls="$(pci_class "$bus" | cut -c1-6)"
+    case "$cls" in 0x0600|0x0601|0x0604|0x0605|0x0680|0x0880|0x0c05|0x1180|0x0b40|0x0500|0x0501) continue ;; esac   # bridges, memory, SMBus...: often need no driver
+    [ -z "$(pci_driver "$bus")" ] || continue
+    unclaimed=$((unclaimed + 1)); warn "no driver: $(pci_name "$bus") [$bus]"
+done
+[ "$unclaimed" = 0 ] && ok "every device that needs a driver has one"
+errs="$(journalctl -k -b -p err --no-pager -q 2>/dev/null | grep -vE 'Direct firmware load|firmware: failed' | wc -l)"
+[ "${errs:-0}" -gt 0 ] && info "$errs kernel error line(s) this boot (journalctl -k -p err): most are harmless, the report keeps them"
+
+# ── sleep, for real ───────────────────────────────────────────────────────────
+if [ "$SUSPEND" = 1 ]; then
+    section "Sleep test"
+    if ! command -v rtcwake >/dev/null; then warn "rtcwake is missing: can't test sleep"
+    else
+        out "  Sleeping for 20 seconds; it wakes by itself (if it doesn't, press the power button)..."
+        before="$(date +%s)"
+        if sudo rtcwake -m mem -s 20 >/dev/null 2>&1; then
+            sleep 3
+            slept=$(( $(date +%s) - before ))
+            if [ "$slept" -ge 18 ]; then ok "slept and woke up ($slept s)"; else warn "came back after $slept s: it may not have slept"; fi
+            [ -n "$nv_bus" ] && { [ -e "$SYS/module/nvidia" ] && timeout 15 nvidia-smi -L >/dev/null 2>&1 && ok "NVIDIA GPU works after waking" || bad "the NVIDIA GPU doesn't answer after waking"; }
+            [ "$wifi" -gt 0 ] && { sleep 5; curl -fsS -o /dev/null --max-time 10 https://github.com 2>/dev/null && ok "network back after waking" || warn "network not back 8 s after waking"; }
+        else bad "the sleep test failed to start (sudo rtcwake -m mem -s 20)"; fi
+    fi
+fi
+
+# ── verdict ───────────────────────────────────────────────────────────────────
+out ""
+if [ "$NBAD" -gt 0 ]; then out "${R}${B}NOT READY${N}: $NBAD problem(s) above ([NO]). $NOK fine, $NWARN note(s)."
+elif [ "$NWARN" -gt 0 ]; then out "${G}${B}READY WITH NOTES${N}: everything important works. Read the $NWARN note(s). $NOK fine."
+else out "${G}${B}READY${N}: all $NOK checks fine."; fi
+
+if [ -n "$SAVE" ]; then
+    {
+        printf '%s' "$REPORT" | sed 's/\x1b\[[0-9;]*m//g'
+        echo; echo "== lspci -nnk"; lspci -nnk 2>/dev/null
+        echo; echo "== lsusb"; lsusb 2>/dev/null
+        echo; echo "== lsblk"; lsblk -o NAME,SIZE,TYPE,FSTYPE,PARTTYPENAME,MODEL 2>/dev/null
+        echo; echo "== kernel errors this boot"; journalctl -k -b -p err --no-pager -q 2>/dev/null | tail -n 80
+    } > "$SAVE" && echo "Saved to $SAVE" || echo "Couldn't write $SAVE"
+fi
+[ "$NBAD" = 0 ]

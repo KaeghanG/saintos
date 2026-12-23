@@ -26,7 +26,7 @@ while [ $# -gt 0 ]; do
         --name) NAME="${2:?--name needs a name}"; shift 2; mode="" ;;
         --theme) THEME="${2:?--theme needs a theme ID}"; shift 2; mode="" ;;
         --dry-run) DRY=1; shift; mode="" ;;
-        -h|--help|help) sed -n '3,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help|help) sed -n '3,/^set -[eu]/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
         -*) die "unknown option $1 (see: saintctl build --help)" ;;
         *)
             case "$mode" in

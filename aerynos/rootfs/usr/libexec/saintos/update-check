@@ -14,6 +14,11 @@ moss_count=-1
 flatpak_count=0
 error=""
 
+# SaintOS's own channel first, so moss counts its packages too (and never offers an older SaintOS build).
+chan="$(/usr/libexec/saintos/update-channel apply 2>/dev/null)"
+saintos_state="$(printf '%s\n' "$chan" | sed -n 's/^STATE=//p')"
+saintos_release="$(printf '%s\n' "$chan" | sed -n 's/^REMOTE_RELEASE=//p')"
+
 # moss logs a "Sync analysis completed" event with the counts; read it from the JSON log.
 if log="$(NO_COLOR=1 moss --log info:json:stderr -y sync -u --dry-run 2>&1 >/dev/null)"; then
     moss_count="$(printf '%s\n' "$log" | jq -R -s '
@@ -30,7 +35,8 @@ fi
 
 tmp="$(mktemp "$OUT.XXXXXX")"
 jq -n --argjson moss "$moss_count" --argjson flatpak "${flatpak_count:-0}" --arg error "$error" \
-    --arg checked "$(date -Iseconds)" '{moss: $moss, flatpak: $flatpak, checked: $checked, error: $error}' > "$tmp"
+    --arg checked "$(date -Iseconds)" --arg saintos "${saintos_state:-unknown}" --arg saintos_release "${saintos_release:-}" \
+    '{moss: $moss, flatpak: $flatpak, checked: $checked, error: $error, saintos: $saintos, saintos_release: $saintos_release}' > "$tmp"
 chmod 0644 "$tmp"
 mv -f "$tmp" "$OUT"
 

@@ -9,6 +9,13 @@
 #                             one, since kernels go on the new boot partition) and fill free space you made
 #                             beforehand (shrink Windows in Disk Management first)
 # systemd-boot finds Windows by itself and shows it in the boot menu (hold Space while booting).
+#
+# Unattended:  sudo saint-install --auto ANSWERS   (no questions; for reinstalls and automated tests)
+# ANSWERS holds KEY=value lines: DISK=/dev/sda MODE=erase|free FS=xfs|ext4|btrfs FULLNAME=... USERNAME=...
+# PASSWORD=... HOSTNAME=... TZ=America/Chicago LOGIN=lock|text, CONFIRM=ERASE (needed with MODE=erase) and
+# AFTER=reboot|poweroff|nothing. Optional: SSH_KEY=<one public key line> lets that key log in as the user over
+# SSH and switches sshd on (headless installs, test machines). It holds a password: keep it somewhere only root can
+# read, and delete it after.
 set -uo pipefail
 PATH=/usr/sbin:/usr/bin
 umask 022
@@ -24,12 +31,24 @@ GUID_XBOOTLDR=BC13C2FF-59E6-4262-A352-B275FD6F7172
 GUID_ROOT=4F68BCE3-E8CD-4DB1-96E7-FBCAF984B709   # discoverable "Linux root (x86-64)"
 ESP_MIB=256 XBOOT_MIB=3840 MIN_ROOT_GIB=30
 
+AUTO=""
+case "${1:-}" in
+    --auto) AUTO="${2:-}"
+            [ -n "$AUTO" ] && [ -r "$AUTO" ] || { echo "saint-install: can't read the answers file '${AUTO}'" >&2; exit 1; } ;;
+    -h|--help) sed -n '2,/^set -uo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
+    "") ;;
+    *) echo "saint-install: unknown option $1 (see saint-install --help)" >&2; exit 1 ;;
+esac
+# An answer from the --auto file (the last line for KEY wins).
+aval() { sed -n "s/^$1=//p" "$AUTO" | tail -n 1; }
+
 IN_GAUGE=0
 die() {
     echo "ERROR: $*" >> "$LOG"
     cleanup
+    if [ -n "$AUTO" ]; then echo "saint-install: $* (details: $LOG)" >&2
     # During the progress gauge the screen belongs to it: the message is shown after the gauge ends.
-    [ "$IN_GAUGE" = 1 ] || whiptail --title "$TITLE" --msgbox "Install stopped:\n\n$*\n\nDetails: $LOG" 14 72
+    elif [ "$IN_GAUGE" = 0 ]; then whiptail --title "$TITLE" --msgbox "Install stopped:\n\n$*\n\nDetails: $LOG" 14 72; fi
     exit 1
 }
 log() { echo "[$(date +%T)] $*" >> "$LOG"; }
@@ -48,7 +67,7 @@ mnt() { run mount "$@" || die "mount $* failed"; MOUNTED+=("${@: -1}"); }
 
 # ── checks ──────────────────────────────────────────────────────────────────────
 [ "$(id -u)" = 0 ] || { echo "Run it with sudo: sudo saint-install" >&2; exit 1; }
-command -v whiptail >/dev/null || { echo "whiptail (newt) is missing" >&2; exit 1; }
+[ -n "$AUTO" ] || command -v whiptail >/dev/null || { echo "whiptail (newt) is missing" >&2; exit 1; }
 : > "$LOG"
 [ -e /etc/saintos/live-session ] || die "This isn't the SaintOS live session."
 [ -d /sys/firmware/efi ] || die "This PC started in legacy BIOS mode. SaintOS needs UEFI: switch the firmware to UEFI (turn off CSM/Legacy) and boot the USB again."
@@ -63,7 +82,7 @@ live_disk=""
 live_src="$(findmnt -no SOURCE /run/initramfs/live 2>/dev/null | head -n1)"
 [ -n "$live_src" ] && live_disk="$(lsblk -no PKNAME "$live_src" 2>/dev/null | head -n1)"
 
-whiptail --title "$TITLE" --yesno "This installs SaintOS on this computer's disk.\n\nYou can erase a whole disk, or use free space next to Windows or another system.\n\nBack up anything important first.\n\nContinue?" 16 70 || exit 0
+[ -n "$AUTO" ] || whiptail --title "$TITLE" --yesno "This installs SaintOS on this computer's disk.\n\nYou can erase a whole disk, or use free space next to Windows or another system.\n\nBack up anything important first.\n\nContinue?" 16 70 || exit 0
 
 # ── disk ────────────────────────────────────────────────────────────────────────
 items=()
@@ -72,7 +91,12 @@ while read -r name size model; do
     items+=("/dev/$name" "$size ${model:-disk}")
 done < <(lsblk -dn -o NAME,SIZE,MODEL -e 1,7,11,252 2>/dev/null | awk '$1 !~ /^(zram|loop|sr)/')
 [ ${#items[@]} -gt 0 ] || die "No disk to install on (the USB stick you started from isn't offered)."
-DISK="$(whiptail --title "$TITLE" --menu "Which disk?" 18 72 8 "${items[@]}" 3>&1 1>&2 2>&3)" || exit 0
+if [ -n "$AUTO" ]; then
+    DISK="$(aval DISK)"
+    printf '%s\n' "${items[@]}" | grep -qxF -- "$DISK" || die "DISK=$DISK isn't a disk this installer can use (offered: $(printf '%s ' "${items[@]}" | tr -s ' '))"
+else
+    DISK="$(whiptail --title "$TITLE" --menu "Which disk?" 18 72 8 "${items[@]}" 3>&1 1>&2 2>&3)" || exit 0
+fi
 disk_gib=$(( $(blockdev --getsize64 "$DISK") / 1024 / 1024 / 1024 ))
 
 part_of() { # partition device for number N on DISK
@@ -86,7 +110,12 @@ done < <(lsblk -lnpo NAME,PARTTYPE "$DISK" 2>/dev/null | awk 'NF == 2')
 
 modes=("erase" "Erase the whole disk ($disk_gib GiB): everything on it is deleted")
 [ -n "$existing_esp" ] && modes+=("free" "Use free space and keep what's there (Windows, another Linux)")
-MODE="$(whiptail --title "$TITLE" --notags --menu "How should SaintOS use $DISK?" 15 78 2 "${modes[@]}" 3>&1 1>&2 2>&3)" || exit 0
+if [ -n "$AUTO" ]; then
+    MODE="$(aval MODE)"
+    case "$MODE" in erase) ;; free) [ -n "$existing_esp" ] || die "MODE=free needs an EFI partition on $DISK" ;; *) die "MODE must be erase or free" ;; esac
+else
+    MODE="$(whiptail --title "$TITLE" --notags --menu "How should SaintOS use $DISK?" 15 78 2 "${modes[@]}" 3>&1 1>&2 2>&3)" || exit 0
+fi
 
 FREE_START="" FREE_SECTORS=""
 if [ "$MODE" = erase ]; then
@@ -102,12 +131,31 @@ else
     log "free region start=$FREE_START sectors=$FREE_SECTORS ($free_gib GiB), ESP $existing_esp ${esp_mib} MiB"
 fi
 
+if [ -n "$AUTO" ]; then
+    FS="$(aval FS)"; case "$FS" in xfs|ext4|btrfs) ;; *) die "FS must be xfs, ext4 or btrfs" ;; esac
+else
 FS="$(whiptail --title "$TITLE" --notags --menu "Filesystem for SaintOS:" 14 74 3 \
     xfs "XFS: fast and solid (aerynOS's default)" \
     ext4 "ext4: the classic" \
     btrfs "Btrfs: snapshots and compression, for tinkerers" 3>&1 1>&2 2>&3)" || exit 0
+fi
 
 # ── you ─────────────────────────────────────────────────────────────────────────
+if [ -n "$AUTO" ]; then
+    FULLNAME="$(aval FULLNAME)"; FULLNAME="${FULLNAME//[:,]/ }"
+    USERNAME="$(aval USERNAME)"
+    [[ "$USERNAME" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] && [ "$USERNAME" != root ] && [ "$USERNAME" != live ] || die "USERNAME '$USERNAME' won't work"
+    PASS1="$(aval PASSWORD)"; PASS2="$PASS1"
+    [ ${#PASS1} -ge 4 ] || die "PASSWORD needs at least 4 characters"
+    HOSTNAME_NEW="$(aval HOSTNAME)"
+    [[ "$HOSTNAME_NEW" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,62}$ ]] || HOSTNAME_NEW=saintos
+    TZ_NEW="$(aval TZ)"; TZ_NEW="${TZ_NEW:-UTC}"
+    [ -f "$SOURCE/usr/share/zoneinfo/$TZ_NEW" ] && [[ "$TZ_NEW" != */../* ]] || die "unknown time zone '$TZ_NEW'"
+    LOGIN="$(aval LOGIN)"; case "$LOGIN" in lock|text) ;; *) die "LOGIN must be lock or text" ;; esac
+    SSH_KEY="$(aval SSH_KEY)"
+    [ -z "$SSH_KEY" ] || [[ "$SSH_KEY" =~ ^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh.com)\ [A-Za-z0-9+/=]+(\ [[:print:]]*)?$ ]] \
+        || die "SSH_KEY must be one public key line (ssh-ed25519 AAAA... comment)"
+else
 FULLNAME="$(whiptail --title "$TITLE" --inputbox "Your name:" 9 60 "" 3>&1 1>&2 2>&3)" || exit 0
 FULLNAME="${FULLNAME//[:,]/ }"
 while :; do
@@ -135,6 +183,8 @@ LOGIN="$(whiptail --title "$TITLE" --notags --menu "Login:" 13 78 2 \
     lock "SaintOS lock screen: starts your desktop, locked until you type your password" \
     text "Text login: type your user name and password first" 3>&1 1>&2 2>&3)" || exit 0
 
+fi
+
 # ── confirm ─────────────────────────────────────────────────────────────────────
 if [ "$MODE" = erase ]; then
     what="ERASE ALL OF $DISK ($disk_gib GiB) and install SaintOS"
@@ -142,7 +192,10 @@ else
     what="Install SaintOS in $free_gib GiB of free space on $DISK, keeping everything else (EFI partition $existing_esp is reused, not formatted)"
 fi
 summary="$what\n\nFilesystem: $FS\nUser: $USERNAME ($FULLNAME)\nComputer name: $HOSTNAME_NEW\nTime zone: $TZ_NEW\nLogin: $LOGIN"
-if [ "$MODE" = erase ]; then
+if [ -n "$AUTO" ]; then
+    [ "$MODE" != erase ] || [ "$(aval CONFIRM)" = ERASE ] || die "MODE=erase needs CONFIRM=ERASE in the answers file"
+    printf '%b\n' "$summary" | sed 's/^/saint-install: /'
+elif [ "$MODE" = erase ]; then
     ans="$(whiptail --title "$TITLE" --inputbox "$summary\n\nType ERASE to confirm:" 18 78 3>&1 1>&2 2>&3)" || exit 0
     [ "$ans" = ERASE ] || { whiptail --title "$TITLE" --msgbox "Not confirmed. Nothing was changed." 8 50; exit 0; }
 else
@@ -151,6 +204,14 @@ fi
 
 # ── partitions ──────────────────────────────────────────────────────────────────
 progress() { echo "XXX"; echo "$1"; echo "$2"; echo "XXX"; }
+# The progress gauge, or plain lines without the dialogs.
+gauge() {
+    if [ -n "$AUTO" ]; then
+        awk '$0 == "XXX" { if ((getline p) > 0 && (getline t) > 0) { if (t != last) printf "[%3d%%] %s\n", p, t; last = t; fflush() } getline }'
+    else
+        whiptail --title "$TITLE" --gauge "Starting ..." 8 72 0
+    fi
+}
 {
 IN_GAUGE=1
 progress 5 "Partitioning $DISK ..."
@@ -262,6 +323,21 @@ in_target passwd -l root || true
 printf '%%wheel ALL=(ALL:ALL) ALL\n' > "$TARGET/etc/sudoers.d/10-wheel"
 chmod 0440 "$TARGET/etc/sudoers.d/10-wheel"
 
+# SSH (unattended installs only): this key logs in as the user, and sshd starts at boot.
+if [ -n "${SSH_KEY:-}" ]; then
+    # Images from before openssh-server was in the package list: fetch it (needs the network).
+    [ -e "$TARGET/usr/lib/systemd/system/sshd.service" ] || run moss -D "$TARGET" -y pkg add openssh-server \
+        || log "installing openssh-server failed: no SSH server on the installed system"
+    install -d -m 0700 "$TARGET/home/$USERNAME/.ssh"
+    printf '%s\n' "$SSH_KEY" > "$TARGET/home/$USERNAME/.ssh/authorized_keys"
+    chmod 0600 "$TARGET/home/$USERNAME/.ssh/authorized_keys"
+    in_target chown -R "$USERNAME:$USERNAME" "/home/$USERNAME/.ssh"
+    in_target systemctl enable sshd.service || log "enabling sshd failed"
+    # Through the SaintOS firewall from the local network only (saintctl firewall deny ssh shuts it again).
+    mkdir -p "$TARGET/etc/saintos/firewall.d" && : > "$TARGET/etc/saintos/firewall.d/ssh.nft"
+    log "SSH key added for $USERNAME, sshd enabled, firewall lets SSH in from the local network"
+fi
+
 # Login.
 if [ "$LOGIN" = lock ]; then
     cat > "$TARGET/etc/greetd/config.toml" <<EOF
@@ -326,12 +402,21 @@ sync
 cleanup
 progress 100 "Done."
 sleep 1
-} | whiptail --title "$TITLE" --gauge "Starting ..." 8 72 0
+} | gauge
 
 # Errors inside the gauge only reach the log; show them now.
 if grep -q '^ERROR:' "$LOG"; then
-    whiptail --title "$TITLE" --msgbox "Install stopped:\n\n$(grep '^ERROR:' "$LOG" | tail -n1 | cut -c8-)\n\nDetails: $LOG" 14 72
+    if [ -n "$AUTO" ]; then echo "saint-install: install stopped: $(grep '^ERROR:' "$LOG" | tail -n1 | cut -c8-)" >&2
+    else whiptail --title "$TITLE" --msgbox "Install stopped:\n\n$(grep '^ERROR:' "$LOG" | tail -n1 | cut -c8-)\n\nDetails: $LOG" 14 72; fi
     exit 1
+fi
+if [ -n "$AUTO" ]; then
+    echo "saint-install: SaintOS is installed on $DISK."
+    case "$(aval AFTER)" in
+        reboot) systemctl reboot ;;
+        poweroff) systemctl poweroff ;;
+    esac
+    exit 0
 fi
 if whiptail --title "$TITLE" --yesno "SaintOS is installed.\n\nRemove the USB stick when the screen goes dark, then it starts from the disk.\n\nRestart now?" 13 66; then
     systemctl reboot

@@ -1,0 +1,138 @@
+#!/bin/bash
+# summary: Local AI with Ollama: install, update, see which models run on the GPU
+#
+# saintctl ai                 Ollama's state: installed, running, GPU, your models
+# saintctl ai install         Ollama's official Linux release from GitHub (checked against its SHA-256), for your user
+# saintctl ai update          the newest Ollama release, when there is one
+# saintctl ai remove          remove Ollama (models in ~/.ollama stay; --models removes them too)
+# saintctl ai pull MODEL      download a model, e.g. saintctl ai pull qwen3:8b   (same as: ollama pull MODEL)
+#
+# Ollama runs as you (systemd user service "ollama"), listening on 127.0.0.1:11434 only, and uses the NVIDIA GPU
+# through CUDA (the GPU wakes up for it and sleeps after). About 2 GB to download, 5 GB on disk, plus the models.
+# Chat window: saintctl apps install alpaca. Coding tools (aider, opencode, Continue...): http://127.0.0.1:11434
+set -uo pipefail
+. /usr/libexec/saintos/lib.sh
+
+BASE="${SAINTOS_OLLAMA_BASE:-https://github.com/ollama/ollama/releases}"
+ASSET=ollama-linux-amd64.tar.zst
+DATA="${XDG_DATA_HOME:-$HOME/.local/share}"
+DIR="$DATA/saintos/ollama"
+BIN="$HOME/.local/bin/ollama"
+UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+UNIT="$UNIT_DIR/ollama.service"
+CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/saintos"
+API=http://127.0.0.1:11434
+MIN_GB="${SAINTOS_OLLAMA_MIN_GB:-8}"   # free space needed to install: download + unpacked + room
+
+installed_version() { [ -x "$DIR/bin/ollama" ] && "$DIR/bin/ollama" --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+[^ ]*' | tail -n 1; }
+latest_tag() {
+    # github.com/OWNER/REPO/releases/latest redirects to .../tag/vX.Y.Z: no API (and no rate limit) needed.
+    local url
+    url="$(curl -fsSLI -o /dev/null -w '%{url_effective}' --max-time 30 "$BASE/latest")" || return 1
+    url="${url##*/tag/}"
+    # Reached GitHub but no sensible tag: succeed with no output (the caller says it couldn't read it).
+    if [[ "$url" =~ ^v[0-9]+\.[0-9]+\.[0-9]+[A-Za-z0-9.-]*$ ]]; then echo "$url"; fi
+}
+
+write_unit() {
+    mkdir -p "$UNIT_DIR"
+    cat > "$UNIT" <<EOF
+# Written by saintctl ai: Ollama for this user, on this machine only.
+[Unit]
+Description=Ollama, local AI models (saintctl ai)
+After=network-online.target
+
+[Service]
+ExecStart=$DIR/bin/ollama serve
+Environment=OLLAMA_HOST=127.0.0.1:11434
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
+EOF
+}
+
+fetch_and_install() {   # TAG
+    local tag="$1" tmp want got free
+    free="$(df -Pk "$DATA" 2>/dev/null | awk 'NR==2 { print int($4 / 1048576) }')"
+    [ "${free:-0}" -ge "$MIN_GB" ] || die "Ollama needs about $MIN_GB GB free in your home folder to install; there are ${free:-0} GB"
+    mkdir -p "$CACHE" "$DATA/saintos"
+    tmp="$(mktemp -d "$CACHE/ollama.XXXXXX")" || die "couldn't make a temporary folder"
+    trap 'rm -rf "${tmp:?}"' RETURN
+    echo "Downloading Ollama ${tag#v} (about 2 GB)..."
+    curl -fL --retry 2 --progress-bar -o "$tmp/$ASSET" "$BASE/download/$tag/$ASSET" || die "the download failed"
+    curl -fsSL --retry 2 -o "$tmp/sha256sum.txt" "$BASE/download/$tag/sha256sum.txt" || die "couldn't get Ollama's checksums"
+    want="$(awk -v a="$ASSET" '{ f = $2; sub(/^\*?\.?\//, "", f); if (f == a) print $1 }' "$tmp/sha256sum.txt" | head -n 1)"
+    [[ "$want" =~ ^[0-9a-f]{64}$ ]] || die "Ollama's checksum list has no entry for $ASSET"
+    got="$(sha256sum "$tmp/$ASSET" | cut -d' ' -f1)"
+    [ "$got" = "$want" ] || die "the download doesn't match Ollama's published SHA-256: not installing it"
+    echo "Checksum OK. Unpacking..."
+    rm -rf "${DIR:?}.new"; mkdir -p "$DIR.new"
+    zstd -dc "$tmp/$ASSET" | tar -xf - -C "$DIR.new" --no-same-owner || { rm -rf "${DIR:?}.new"; die "unpacking failed"; }
+    [ -x "$DIR.new/bin/ollama" ] || { rm -rf "${DIR:?}.new"; die "the release has no bin/ollama"; }
+    systemctl --user stop ollama.service 2>/dev/null
+    rm -rf "${DIR:?}.old"
+    [ -d "$DIR" ] && mv "$DIR" "$DIR.old"
+    mv "$DIR.new" "$DIR"
+    rm -rf "${DIR:?}.old"
+    mkdir -p "$(dirname "$BIN")"
+    ln -sfn "$DIR/bin/ollama" "$BIN"
+    write_unit
+    systemctl --user daemon-reload
+    systemctl --user enable --now ollama.service >/dev/null 2>&1 || echo "Couldn't start the Ollama service (see: journalctl --user -u ollama)"
+}
+
+gpu_line() {
+    if [ -e /sys/module/nvidia ]; then echo "GPU: NVIDIA (CUDA), driver $(cat /sys/module/nvidia/version 2>/dev/null)"
+    elif lspci 2>/dev/null | grep -qiE 'vga.*nvidia|3d.*nvidia'; then echo "GPU: an NVIDIA GPU without its driver loaded: Ollama will use the CPU"
+    else echo "GPU: no NVIDIA GPU: Ollama uses the CPU (slower, works)"; fi
+}
+
+case "${1:-status}" in
+    status)
+        v="$(installed_version)"
+        if [ -z "$v" ]; then
+            echo "Ollama isn't installed. Install it with: saintctl ai install"
+            gpu_line
+            exit 0
+        fi
+        echo "Ollama $v ($DIR)"
+        if systemctl --user is-active --quiet ollama.service; then echo "Service: running, $API"; else echo "Service: stopped (start: systemctl --user start ollama)"; fi
+        gpu_line
+        if models="$(curl -fsS --max-time 5 "$API/api/tags" 2>/dev/null)"; then
+            printf '%s' "$models" | python3 -c '
+import json, sys
+m = json.load(sys.stdin).get("models", [])
+print("Models: " + (", ".join("{} ({:.1f} GB)".format(x.get("name"), x.get("size", 0) / 1e9) for x in m) if m else "none yet (saintctl ai pull qwen3:8b)"))'
+            "$DIR/bin/ollama" ps 2>/dev/null | sed -n '2,$s/^/Loaded: /p'
+        fi
+        ;;
+    install|update)
+        [ -e /etc/saintos/live-session ] && die "install SaintOS first: the live session forgets everything at shutdown"
+        for c in curl zstd tar; do command -v "$c" >/dev/null || die "$c is missing"; done
+        tag="$(latest_tag)" || die "couldn't reach GitHub to find Ollama's newest release"
+        [ -n "$tag" ] || die "couldn't read Ollama's newest release"
+        v="$(installed_version)"
+        if [ -n "$v" ] && [ "v$v" = "$tag" ]; then echo "Ollama $v is the newest release."; exit 0; fi
+        if [ "$1" = update ] && [ -z "$v" ]; then echo "Ollama isn't installed. Install it with: saintctl ai install"; exit 1; fi
+        fetch_and_install "$tag"
+        echo "Ollama ${tag#v} is installed and running on $API."
+        [ -z "$v" ] && echo "Next: saintctl ai pull qwen3:8b   (then: ollama run qwen3:8b)"
+        ;;
+    remove)
+        systemctl --user disable --now ollama.service 2>/dev/null
+        rm -f "$UNIT"; systemctl --user daemon-reload 2>/dev/null
+        [ -L "$BIN" ] && rm -f "$BIN"
+        rm -rf "${DIR:?}" "${DIR:?}.new" "${DIR:?}.old"
+        if [ "${2:-}" = --models ]; then rm -rf "${HOME:?}/.ollama"; echo "Removed Ollama and your models."
+        else echo "Removed Ollama. Your models are still in ~/.ollama (saintctl ai remove --models deletes them)."; fi
+        ;;
+    pull)
+        [ -n "${2:-}" ] || die "which model? e.g. saintctl ai pull qwen3:8b (list: https://ollama.com/library)"
+        [ -x "$DIR/bin/ollama" ] || die "Ollama isn't installed (saintctl ai install)"
+        exec "$DIR/bin/ollama" pull "$2"
+        ;;
+    -h|--help|help) sed -n '3,12p' "$0" | sed 's/^# \{0,1\}//' ;;
+    *) sed -n '3,12p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+esac

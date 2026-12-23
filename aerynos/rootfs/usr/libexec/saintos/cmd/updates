@@ -15,7 +15,8 @@ ICON=$'\xef\x80\xa1'   # arrows (U+F021)
 read_state() {
     MOSS=-1 FLATPAK=0 CHECKED="" ERROR=""
     [ -r "$STATE" ] || return 1
-    eval "$(jq -r '@sh "MOSS=\(.moss // -1) FLATPAK=\(.flatpak // 0) CHECKED=\(.checked // "") ERROR=\(.error // "")"' "$STATE" 2>/dev/null)" || return 1
+    SAINTOS="" SAINTOS_RELEASE=""
+    eval "$(jq -r '@sh "MOSS=\(.moss // -1) FLATPAK=\(.flatpak // 0) CHECKED=\(.checked // "") ERROR=\(.error // "") SAINTOS=\(.saintos // "") SAINTOS_RELEASE=\(.saintos_release // "")"' "$STATE" 2>/dev/null)" || return 1
 }
 
 total() {
@@ -31,6 +32,11 @@ case "${1:-status}" in
         if ! read_state; then echo "Not checked yet. Run: saintctl updates check"; exit 0; fi
         if [ "$MOSS" -lt 0 ]; then echo "System packages: unknown (${ERROR:-check failed})"; else echo "System packages: $MOSS"; fi
         echo "Flatpak apps:    $FLATPAK"
+        case "$SAINTOS" in
+            newer) echo "SaintOS:         build $SAINTOS_RELEASE is out (counted in system packages)" ;;
+            same) echo "SaintOS:         up to date" ;;
+            unpublished|off|older|offline) echo "SaintOS:         channel $SAINTOS (saintctl update status)" ;;
+        esac
         echo "Checked:         ${CHECKED/T/ }"
         [ "$(total)" -gt 0 ] && echo "Update with: saintctl update"
         ;;
@@ -55,6 +61,6 @@ case "${1:-status}" in
             echo '{"text":"","tooltip":"Up to date","class":"none"}'
         fi
         ;;
-    -h|--help|help) sed -n '3,9p' "$0" | sed 's/^# \{0,1\}//' ;;
+    -h|--help|help) sed -n '3,/^set -[eu]/p' "$0" | sed '$d; s/^# \{0,1\}//' ;;
     *) sed -n '3,9p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
 esac

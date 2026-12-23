@@ -1,0 +1,133 @@
+#!/bin/bash
+# update-channel: SaintOS's own packages (saintos-desktop, the kernel, NVIDIA modules, niri, Gjallarhorn...),
+# published as a moss repository on a GitHub release (the channel), next to aerynOS's own repository.
+#
+#   update-channel check    what this system has and what the channel offers, as KEY=value lines (any user)
+#   update-channel apply    (root) the same, and set moss's "saintos-online" repository to match (REPO=on|off|kept)
+#
+# moss sync takes each package from the highest-priority repository that has it and replaces the installed one
+# whenever the two differ, older or not. So the channel's repository (priority 20) is only ever:
+#   - pointed at a channel that has this system's build or a newer one;
+#   - switched off when the copy inside the ISO (/var/lib/saintos/repo, priority 10) is at least as new as what's
+#     installed. Otherwise it is kept as it is (REPO=kept): switching it off would put the ISO's older build back.
+# A switch to a channel that is behind this system (testing -> stable) waits until that channel catches up.
+#
+# Settings: /usr/share/saintos/update.conf, overridden line by line by /etc/saintos/update.conf
+# (saintctl update channel stable|testing|off writes CHANNEL there).
+# Each channel's latest.txt says what it holds: VERSION=, RELEASE= (a number that only grows), DATE=, NOTE= lines.
+set -uo pipefail
+PATH=/usr/sbin:/usr/bin
+
+REPO_NAME=saintos-online
+REPO_CONF=/etc/moss/repo.d/${REPO_NAME}.kdl
+BUILD_INFO=${SAINTOS_BUILD_INFO:-/usr/share/saintos/build-info}
+LOCAL_REPO=${SAINTOS_LOCAL_REPO:-/var/lib/saintos/repo}
+
+conf() { sed -n "s/^$1=//p" /usr/share/saintos/update.conf /etc/saintos/update.conf 2>/dev/null | tail -n 1; }
+CHANNEL="$(conf CHANNEL)"; CHANNEL="${CHANNEL:-stable}"
+[[ "$CHANNEL" =~ ^[a-z0-9-]{1,32}$ ]] || CHANNEL=stable
+URL="$(conf REPO_URL)"; URL="${URL//%s/$CHANNEL}"; URL="${URL%/}"
+[[ "$URL" =~ ^(https|http|file)://[A-Za-z0-9._~:/%@+-]+$ ]] || URL=""
+
+built() { sed -n "s/^$1=//p" "$BUILD_INFO" 2>/dev/null | head -n 1; }
+# The saintos-desktop build in the ISO's own repository: its file is saintos-desktop-VERSION-RELEASE-BUILD-ARCH.stone.
+local_release() {
+    local f r="" n
+    for f in "$LOCAL_REPO"/saintos-desktop-*.stone; do
+        [ -e "$f" ] || continue
+        n="$(printf '%s' "${f##*/}" | sed -nE 's/^saintos-desktop-[^-]+-([0-9]{1,18})-[0-9]+-[A-Za-z0-9_]+\.stone$/\1/p')"
+        [ -n "$n" ] && { [ -z "$r" ] || [ "$n" -gt "$r" ]; } && r="$n"
+    done
+    echo "${r:-0}"
+}
+# Text from the channel goes to a terminal: printable characters only.
+clean() { tr -cd '[:print:]\n' | cut -c1-200; }
+
+repo_uri() { sed -n 's/^[[:space:]]*uri "\(.*\)"[[:space:]]*$/\1/p' "$REPO_CONF" 2>/dev/null | head -n 1; }
+repo_active() { grep -q 'active #true' "$REPO_CONF" 2>/dev/null; }
+
+facts() {
+    local body rc rel inst
+    echo "CHANNEL=$CHANNEL"
+    echo "URL=$URL"
+    echo "INSTALLED_VERSION=$(built VERSION)"
+    inst="$(built RELEASE)"; [[ "$inst" =~ ^[0-9]+$ ]] || inst=0
+    echo "INSTALLED_RELEASE=$inst"
+    echo "LOCAL_RELEASE=$(local_release)"
+    echo "REPO_URI=$(repo_uri)"
+    if repo_active; then echo "REPO_ACTIVE=1"; else echo "REPO_ACTIVE=0"; fi
+    if [ "$CHANNEL" = off ]; then echo "STATE=off"; return 0; fi
+    [ -n "$URL" ] || { echo "STATE=bad-url"; return 0; }
+    body="$(curl -fsSL --proto '=https,http,file' --max-time 20 --retry 1 "$URL/latest.txt" 2>/dev/null)"; rc=$?
+    if [ "$rc" -ne 0 ]; then
+        # 22: the server answered with an error (404: nothing published on this channel yet). Others: offline.
+        if [ "$rc" = 22 ] || [ "$rc" = 37 ]; then echo "STATE=unpublished"; else echo "STATE=offline"; fi
+        return 0
+    fi
+    rel="$(printf '%s\n' "$body" | sed -n 's/^RELEASE=//p' | head -n 1)"
+    if ! [[ "$rel" =~ ^[0-9]{1,18}$ ]]; then echo "STATE=bad"; return 0; fi
+    echo "REMOTE_VERSION=$(printf '%s\n' "$body" | sed -n 's/^VERSION=//p' | head -n 1 | tr -cd 'A-Za-z0-9._~+-')"
+    echo "REMOTE_RELEASE=$rel"
+    echo "REMOTE_DATE=$(printf '%s\n' "$body" | sed -n 's/^DATE=//p' | head -n 1 | tr -cd '0-9TZ:-')"
+    if [ "$rel" -gt "$inst" ]; then echo "STATE=newer"
+    elif [ "$rel" -eq "$inst" ]; then echo "STATE=same"
+    else echo "STATE=older"; fi
+    printf '%s\n' "$body" | grep '^NOTE=' | head -n 20 | clean
+}
+
+# What moss's saintos-online repository should do, from the facts: ACTION=add|enable|disable|none and, in words for
+# saintctl, REPO=on|off|kept (WHY=, KEPT_URI=). check prints it; apply does it.
+decide() {
+    local out="$1" state inst loc want cur on=0
+    state="$(printf '%s\n' "$out" | sed -n 's/^STATE=//p')"
+    inst="$(printf '%s\n' "$out" | sed -n 's/^INSTALLED_RELEASE=//p')"
+    loc="$(printf '%s\n' "$out" | sed -n 's/^LOCAL_RELEASE=//p')"
+    cur="$(printf '%s\n' "$out" | sed -n 's/^REPO_URI=//p')"
+    [ "$(printf '%s\n' "$out" | sed -n 's/^REPO_ACTIVE=//p')" = 1 ] && on=1
+    want="$URL/stone.index"
+    case "$state" in
+        newer|same)
+            if [ "$cur" != "$want" ]; then echo "ACTION=add"; elif [ "$on" = 0 ]; then echo "ACTION=enable"; else echo "ACTION=none"; fi
+            echo "REPO=on"; return 0 ;;
+        older)
+            if [ "$on" = 1 ] && [ "$cur" = "$want" ] && [ "$inst" -gt "$loc" ]; then
+                # The channel this system follows went back to an earlier build (publish-repo.sh --allow-older: a bad
+                # build was pulled). Switching it off would go back further, to the ISO's copy: follow the channel.
+                echo "ACTION=none"; echo "REPO=on"; echo "WHY=channel-went-back"; return 0
+            fi ;;
+    esac
+    # Not pointing moss at this channel (off, unreachable, nothing published, or behind this system).
+    if [ "$on" = 1 ] && [ "$inst" -gt "$loc" ]; then
+        # This system runs a build the ISO's copy doesn't have: keep what moss follows now.
+        echo "ACTION=none"; echo "REPO=kept"; echo "KEPT_URI=$cur"
+    elif [ "$on" = 1 ]; then
+        echo "ACTION=disable"; echo "REPO=off"
+    else
+        echo "ACTION=none"; echo "REPO=off"
+    fi
+}
+
+check() { local out; out="$(facts)"; printf '%s\n' "$out"; decide "$out"; }
+
+apply() {
+    local out action
+    [ "$(id -u)" = 0 ] || { echo "update-channel apply: run as root" >&2; exit 2; }
+    out="$(check)"
+    action="$(printf '%s\n' "$out" | sed -n 's/^ACTION=//p')"
+    case "$action" in
+        add)
+            [ -e "$REPO_CONF" ] && moss -y repo remove "$REPO_NAME" >/dev/null 2>&1
+            if ! moss -y repo add "$REPO_NAME" "$URL/stone.index" --priority 20 --comment "SaintOS $CHANNEL (online)" >/dev/null 2>&1; then
+                printf '%s\n' "$out" | grep -v '^REPO='; echo "REPO=add-failed"; return 0
+            fi ;;
+        enable) moss -y repo enable "$REPO_NAME" >/dev/null 2>&1 ;;
+        disable) moss -y repo disable "$REPO_NAME" >/dev/null 2>&1 ;;
+    esac
+    printf '%s\n' "$out"
+}
+
+case "${1:-check}" in
+    check) check ;;
+    apply) apply ;;
+    *) echo "usage: update-channel check|apply" >&2; exit 2 ;;
+esac

@@ -64,6 +64,6 @@ case "${1:-pick}" in
         [ -n "$id" ] || exit 0
         go_to "${id#\#}"
         ;;
-    -h|--help|help) sed -n '3,11p' "$0" | sed 's/^# \{0,1\}//' ;;
+    -h|--help|help) sed -n '3,/^set -[eu]/p' "$0" | sed '$d; s/^# \{0,1\}//' ;;
     *) sed -n '3,11p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
 esac

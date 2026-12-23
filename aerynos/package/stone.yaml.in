@@ -40,7 +40,7 @@ install     : |
         %(installroot)/usr/libexec/saintos/firewall-load %(installroot)/usr/libexec/saintos/firewall-helper \
         %(installroot)/usr/libexec/saintos/power-change %(installroot)/usr/libexec/saintos/battery-limit-apply \
         %(installroot)/usr/libexec/saintos/replay-run %(installroot)/usr/libexec/saintos/replay-saved %(installroot)/usr/libexec/saintos/io-bench.py \
-        %(installroot)/usr/libexec/saintos/divine-gpu
+        %(installroot)/usr/libexec/saintos/divine-gpu %(installroot)/usr/libexec/saintos/update-channel
     chmod 0755 %(installroot)/usr/lib/systemd/user-environment-generators/*
     chmod 0755 %(installroot)/usr/libexec/saintos/cmd/*
     find %(installroot)/usr/share -type f -exec chmod 0644 {} +

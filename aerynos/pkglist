@@ -140,3 +140,14 @@ diffutils
 procps
 nftables
 gpu-screen-recorder
+
+#--- Replacing Windows: the basics a daily machine needs (checked against the unstable index on 2026-12-23)
+# git: saintctl build, devpack's Neovim preset and lazygit need it; ntfs-3g and ntfsprogs: read and fix the
+# Windows drive (ntfsfix clears the "dirty" flag Windows Fast Startup leaves); smartmontools: SSD health.
+git
+ntfs-3g
+ntfsprogs
+smartmontools
+# openssh-server: installed but switched off (sudo systemctl enable --now sshd to use it); saint-install's
+# SSH_KEY answer switches it on for headless installs.
+openssh-server

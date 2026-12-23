@@ -71,6 +71,6 @@ case "$cmd" in
             printf '{"text":"%s","class":"off","tooltip":"Night light off. Click to switch on."}\n' "$ICON"
         fi
         ;;
-    -h|--help|help) sed -n '3,8p' "$0" | sed 's/^# \{0,1\}//' ;;
+    -h|--help|help) sed -n '3,/^set -[eu]/p' "$0" | sed '$d; s/^# \{0,1\}//' ;;
     *) sed -n '3,8p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
 esac

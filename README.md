@@ -61,7 +61,7 @@ More commands, each with its own `--help`:
 | Command | What it does |
 |---|---|
 | `saintctl tweaks` | Tweak Center: every SaintOS tweak with a switch, what it does, and how well it's proven |
-| `saintctl update`, `saintctl updates` | Update packages, Flatpaks and firmware; pending updates (checked every 6 hours, shown in Waybar) |
+| `saintctl update`, `saintctl updates` | Update SaintOS and aerynOS packages, Flatpaks and firmware; pending updates (checked every 6 hours, shown in Waybar). SaintOS's own packages come from a channel on GitHub (`update channel stable\|testing\|off`, `update status`) and never go backwards: see [docs/UPDATES.md](docs/UPDATES.md) |
 | `saintctl rollback` | Go back to an earlier system state (undo an update) |
 | `saintctl config` | Niri config safety net: every working version is kept; `undo`, `diff`, `history`. A config that breaks Niri is swapped for the last working one at login |
 | `saintctl firewall` | The firewall (on by default): `allow localsend`, `kdeconnect`, `sunshine`, `ssh` or `lan`, `deny`, `listening` |
@@ -85,7 +85,10 @@ More commands, each with its own `--help`:
 | `saintctl divine` | Divine mode: Omega plus a GPU overclock tuned on your own NVIDIA GPU (`tune`, `reset`) |
 | `saintctl proton`, `saintctl protondb`, `saintctl launch-options` | GE-Proton and Proton-CachyOS; a game's ProtonDB rating; Steam launch options for every game at once |
 | `saintctl vrr`, `saintctl nightlight`, `saintctl audio`, `saintctl controller` | Variable refresh rate; warmer screen at night; sound output and the Proton crackle fix; controllers and battery levels |
-| `saintctl apps`, `saintctl devpack` | Popular apps from Flathub; developer tools (containers, distrobox, editors, lazygit, GitHub CLI) |
+| `saintctl apps`, `saintctl devpack` | Popular apps from Flathub (`apps install emulators` adds Dolphin, PCSX2, RPCS3, Cemu, Ryujinx, Azahar and more, plus Steam ROM Manager); developer tools (containers, distrobox, editors, lazygit, GitHub CLI) |
+| `saintctl ai` | Local AI: installs Ollama's official release for your user (checked against its SHA-256), running on the NVIDIA GPU; `pull MODEL`, `update`, `remove` |
+| `saintctl hwcheck` | Will this machine work? Graphics, Wi-Fi, sound, touchpad, camera, battery, sleep, disks, BitLocker, missing firmware, devices with no driver, and a READY / NOT READY verdict. Run it from the live USB before installing ([docs/SWITCHING.md](docs/SWITCHING.md)) |
+| `saintctl windows` | Windows still on the disk: open it read-only in Files (BitLocker asks for the recovery key), list the games in its Steam libraries, and copy them into SaintOS's Steam library so they don't download again |
 | `saintctl theme`, `saintctl build` | Switch themes; remix SaintOS into your own ISO |
 
 | Mode | Power profile | CPU scheduler |
@@ -262,6 +265,8 @@ The ISO (about 3.6 GB, UEFI only), its package list and sha256 land in `aerynos/
 ## Try it
 
 Boot the ISO in a VM or write it to a USB stick. The live session logs in as `live` (no password) straight into Niri.
+
+Coming from Windows? [docs/SWITCHING.md](docs/SWITCHING.md) walks through it: the hardware check from the live USB, BitLocker and Fast Startup, dual boot or not, and where each of your Windows apps went.
 
 To install, open **Install SaintOS** from the launcher or the `Super+P` menu, or run `sudo saint-install`. It either erases the disk you pick or installs into its free space next to Windows or another Linux, and sets up UEFI boot with systemd-boot (an ESP plus an XBOOTLDR `/boot`, the aerynOS layout), XFS, ext4 or btrfs, your user, and either the lock screen or a text login. Erasing a disk has been tested in a VM; installing next to another system hasn't been tested yet.
 

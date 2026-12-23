@@ -10,7 +10,8 @@ set -euo pipefail
 WORK="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source=/dev/null
 . "${WORK}/branding.conf"
-RELEASE="${PKG_RELEASE:-1}"
+# The release number only ever grows (moss and saintctl update compare it): the build time, YYMMDDHHMM.
+RELEASE="${PKG_RELEASE:-$(date -u +%y%m%d%H%M)}"
 BROOT="${BROOT:-/var/cache/saintos/broot}"
 CACHE="${STONE_CACHE:-/var/cache/saintos/stone-cache}"
 STAGE="${WORK}/out/package"
@@ -23,11 +24,12 @@ command -v moss >/dev/null || die "moss not found"
 command -v systemd-nspawn >/dev/null || die "systemd-nspawn not found"
 
 MOSS=(moss -D "${BROOT}" --cache-dir "${CACHE}")
+mkdir -p "${CACHE}"   # moss refuses a cache dir that doesn't exist, refreshes included
 
 # 1. The build root: aerynOS with boulder. Made once, refreshed on later runs.
 if [ ! -x "${BROOT}/usr/bin/boulder" ]; then
     echo ">>> Creating the boulder build root in ${BROOT} ..."
-    mkdir -p "${BROOT}" "${CACHE}"
+    mkdir -p "${BROOT}"
     "${MOSS[@]}" repo add "${CHANNEL}" https://cdn.aerynos.dev \
         --root-index "channel=main,version=stream/${CHANNEL}" --comment "aerynOS ${CHANNEL}" 2>/dev/null || true
     "${MOSS[@]}" pkg add -y boulder bash coreutils findutils sed grep tar gzip ca-certificates systemd
@@ -45,6 +47,9 @@ SRC="saintos-desktop-${VERSION}.tar.gz"
 # Plymouth only looks at the first place a word appears there.
 GEN="${STAGE}/generated"
 python3 "${WORK}/package/make-splash-initrd.py" "${WORK}/rootfs" "${GEN}/usr/lib/kernel/initrd.d/60-saintos-theme.initrd"
+# Which SaintOS build this is (saintctl update compares RELEASE with the channel's latest.txt).
+mkdir -p "${GEN}/usr/share/saintos"
+printf 'VERSION=%s\nRELEASE=%s\nBUILT=%s\n' "${VERSION}" "${RELEASE}" "$(date -u +%Y-%m-%dT%H:%MZ)" > "${GEN}/usr/share/saintos/build-info"
 tar -C "${WORK}/rootfs" --sort=name --mtime='2026-01-01 00:00Z' --owner=0 --group=0 --numeric-owner \
     --exclude='__pycache__' --transform "s|^usr|saintos-desktop-${VERSION}/usr|" -cf "${STAGE}/src.tar" usr
 tar -C "${GEN}" --sort=name --mtime='2026-01-01 00:00Z' --owner=0 --group=0 --numeric-owner \

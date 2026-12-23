@@ -481,7 +481,8 @@ _doctor_more() {
     local pid using=0 total=0
     for pid in $(pgrep -x wineserver 2>/dev/null); do
         total=$((total + 1))
-        ls -l "/proc/$pid/fd" 2>/dev/null | grep -q /dev/ntsync && using=$((using + 1))
+        # find stops at the first match: a pipe into grep -q could fail under pipefail with thousands of handles
+        [ -n "$(find "/proc/$pid/fd" -maxdepth 1 -lname /dev/ntsync -print -quit 2>/dev/null)" ] && using=$((using + 1))
     done
     if [ "$total" -gt 0 ]; then
         if [ "$using" -eq "$total" ]; then
@@ -552,7 +553,7 @@ _doctor_more() {
         _doctor_info "SaintOS" "live session (updates and rollback work after installing)"
     else
         . /usr/libexec/saintos/lib.sh
-        if moss_installed_names | grep -qx 'saintos-desktop'; then
+        if grep -qx 'saintos-desktop' < <(moss_installed_names); then
             _doctor_ok "SaintOS package" "installed: moss keeps saintctl and the themes through updates"
             (( ok++ ))
         else
@@ -842,14 +843,19 @@ cmd_menu() {
         "  Proton versions (GE, CachyOS)"
         "${ICON_DOCTOR}  System doctor"
         "  Why is it slow? (live check)"
+        "  Hardware check (will this machine work?)"
         "  Niri config: history and undo"
         "  Free disk space"
         "  Firewall"
         "  Tweak Center"
         "  Game profiles"
     )
+    # Windows still on an internal disk: open it and bring its Steam games over (not in the live session).
+    if [ ! -e /etc/saintos/live-session ] && lsblk -rno FSTYPE,RM 2>/dev/null | grep -qE '^(ntfs|BitLocker) 0$'; then
+        lines+=("  Windows drive: open it, bring Steam games over")
+    fi
     # Live session: installing comes first.
-    [ -e /etc/saintos/live-session ] && lines=("  Install SaintOS" "${lines[@]}")
+    [ -e /etc/saintos/live-session ] && lines=("  Install SaintOS" "  Hardware check first (will this machine work?)" "${lines[@]}")
 
     local sel
     sel="$(printf '%s\n' "${lines[@]}" | saint_dmenu "SaintOS")" || true
@@ -882,6 +888,8 @@ cmd_menu() {
         *"Firewall"*)        setsid -f alacritty --class saintos-float --hold -e sh -c 'saintctl firewall; echo; echo "saintctl firewall allow localsend|kdeconnect|sunshine|ssh|lan"; echo "saintctl firewall listening   what is waiting for connections"; exec "${SHELL:-bash}"' >/dev/null 2>&1 ;;
         *"Tweak Center"*)    setsid -f "${CMD_DIR}/tweaks" >/dev/null 2>&1 ;;
         *"Game profiles"*)   setsid -f alacritty --class saintos-float --hold -e sh -c 'saintctl game list; echo; saintctl game --help; exec "${SHELL:-bash}"' >/dev/null 2>&1 ;;
+        *"Hardware check"*) setsid -f alacritty --class saintos-float -o window.dimensions.columns=110 -o window.dimensions.lines=48 --hold -e "${CMD_DIR}/hwcheck" >/dev/null 2>&1 ;;
+        *"Windows drive"*)   setsid -f alacritty --class saintos-float -o window.dimensions.columns=110 --hold -e sh -c 'saintctl windows; echo; saintctl windows --help; exec "${SHELL:-bash}"' >/dev/null 2>&1 ;;
         *"Install SaintOS"*) setsid -f alacritty --class saintos-installer -o window.dimensions.columns=100 -o window.dimensions.lines=32 -e sudo saint-install >/dev/null 2>&1 ;;
     esac
 }

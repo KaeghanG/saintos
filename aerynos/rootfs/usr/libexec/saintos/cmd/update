@@ -1,14 +1,93 @@
 #!/bin/bash
-# summary: Update everything: system packages, Flatpak apps and firmware
+# summary: Update everything: SaintOS and system packages, Flatpak apps and firmware
 #
 # saintctl update [--yes] [--no-flatpak] [--no-firmware]
-#   1. system packages with moss: a new system state (`saintctl rollback` goes back if something breaks),
-#      whose speed Performance guard checks after the next reboot (saintctl guard)
+#   1. SaintOS's own packages (desktop, kernel, NVIDIA modules, niri, Gjallarhorn) from the SaintOS channel, and
+#      aerynOS's packages, together with moss: a new system state (`saintctl rollback` goes back if something
+#      breaks), whose speed Performance guard checks after the next reboot (saintctl guard)
 #   2. Flatpak apps
 #   3. firmware from LVFS (fwupd): BIOS, SSD, docks, mice... only installed when you say yes
 #   --yes answers yes to moss and Flatpak, not to firmware.
+# saintctl update --check                     what's waiting, without changing anything
+# saintctl update status                      this SaintOS build, its channel and what the channel has
+# saintctl update channel stable|testing|off  which SaintOS builds to follow (stable: tested; testing: newest)
 set -uo pipefail
 . /usr/libexec/saintos/lib.sh
+
+CHANNEL_TOOL=/usr/libexec/saintos/update-channel
+kv() { printf '%s\n' "$1" | sed -n "s/^$2=//p" | head -n 1; }
+
+# The channel a repository address belongs to (.../repo-testing/stone.index: testing), else the address.
+uri_channel() { local c; c="$(printf '%s' "$1" | sed -n 's|.*/\(repo-\)\{0,1\}\([a-z0-9-]\{1,32\}\)/stone\.index$|\2|p')"; echo "${c:-$1}"; }
+
+# One or two lines, in words, from update-channel's KEY=value answer.
+channel_words() {
+    local out="$1" ch st
+    ch="$(kv "$out" CHANNEL)"; st="$(kv "$out" STATE)"
+    if [ "$(kv "$out" WHY)" = channel-went-back ]; then
+        echo "The $ch channel went back to build $(kv "$out" REMOTE_RELEASE) (this system has $(kv "$out" INSTALLED_RELEASE)): its newest build was pulled, and the next update installs the one before it."
+        return 0
+    fi
+    if [ "$(kv "$out" REPO)" = kept ]; then
+        case "$st" in
+            older) echo "The $ch channel (build $(kv "$out" REMOTE_RELEASE)) is behind this system (build $(kv "$out" INSTALLED_RELEASE)): SaintOS keeps following $(uri_channel "$(kv "$out" KEPT_URI)") until $ch catches up, then switches." ;;
+            *) channel_words "$(printf '%s\n' "$out" | grep -v '^REPO=')"
+               echo "  (moss keeps the $(uri_channel "$(kv "$out" KEPT_URI)") channel it already follows: this system's build is newer than the copy in the ISO, which would otherwise come back.)" ;;
+        esac
+        return 0
+    fi
+    case "$st" in
+        newer) echo "SaintOS $(kv "$out" REMOTE_VERSION) build $(kv "$out" REMOTE_RELEASE) ($(kv "$out" REMOTE_DATE)) is on the $ch channel; this system has build $(kv "$out" INSTALLED_RELEASE)."
+               printf '%s\n' "$out" | sed -n 's/^NOTE=/  - /p' ;;
+        same) echo "SaintOS is up to date: build $(kv "$out" INSTALLED_RELEASE), the newest on the $ch channel." ;;
+        older) echo "This system's SaintOS (build $(kv "$out" INSTALLED_RELEASE)) is newer than the $ch channel's ($(kv "$out" REMOTE_RELEASE)); keeping it." ;;
+        unpublished) echo "Nothing is published on the SaintOS $ch channel yet: SaintOS's own packages stay as installed." ;;
+        offline) echo "Couldn't reach the SaintOS $ch channel (offline?): SaintOS's own packages stay as they are this time." ;;
+        off) echo "SaintOS's own updates are off (saintctl update channel stable turns them on)." ;;
+        *) echo "The SaintOS channel's answer made no sense ($st): skipping SaintOS's own packages this time." ;;
+    esac
+}
+
+case "${1:-}" in
+    status)
+        out="$("$CHANNEL_TOOL" check)"
+        echo "SaintOS build: $(kv "$out" INSTALLED_VERSION) build $(kv "$out" INSTALLED_RELEASE)"
+        echo "Channel:       $(kv "$out" CHANNEL)   ($(kv "$out" URL))"
+        if [ -n "$(kv "$out" REPO_URI)" ]; then
+            echo "Following:     $(uri_channel "$(kv "$out" REPO_URI)") ($( [ "$(kv "$out" REPO_ACTIVE)" = 1 ] && echo "moss installs from it" || echo "switched off"))"
+        else
+            echo "Following:     nothing online yet (the copy in the ISO)"
+        fi
+        channel_words "$out"
+        echo "System state:  #$(moss state get-active 2>/dev/null | tr -dc 0-9) (saintctl rollback lists the earlier ones)"
+        exit 0 ;;
+    channel)
+        want="${2:-}"
+        case "$want" in
+            stable|testing|off) ;;
+            "") out="$("$CHANNEL_TOOL" check)"; echo "Channel: $(kv "$out" CHANNEL)"; exit 0 ;;
+            *) die "saintctl update channel stable|testing|off" ;;
+        esac
+        [ -e /etc/saintos/live-session ] && die "this is the live session; choose the channel on the installed system"
+        if [ "$want" = off ]; then
+            # moss would swap this system's SaintOS build for the ISO's older copy at the next update.
+            now="$("$CHANNEL_TOOL" check)"
+            if [ "$(kv "$now" REPO_ACTIVE)" = 1 ] && [ "$(kv "$now" INSTALLED_RELEASE)" -gt "$(kv "$now" LOCAL_RELEASE)" ] 2>/dev/null; then
+                die "this system already runs SaintOS build $(kv "$now" INSTALLED_RELEASE) from the $(uri_channel "$(kv "$now" REPO_URI)") channel, newer than the copy in the ISO ($(kv "$now" LOCAL_RELEASE)): turning the channel off would put that older build back at the next update. It stays on; stable is the slowest-moving choice (saintctl update channel stable)"
+            fi
+        fi
+        sudo sh -c 'mkdir -p /etc/saintos && touch /etc/saintos/update.conf && sed -i "/^CHANNEL=/d" /etc/saintos/update.conf && echo "CHANNEL=$1" >> /etc/saintos/update.conf' sh "$want" \
+            || die "couldn't write /etc/saintos/update.conf"
+        out="$(sudo "$CHANNEL_TOOL" apply)"
+        echo "SaintOS channel: $want"
+        channel_words "$out"
+        [ "$(kv "$out" STATE)" = newer ] && echo "Install it with: saintctl update"
+        exit 0 ;;
+    --check)
+        channel_words "$("$CHANNEL_TOOL" check)"
+        saintctl updates check 2>/dev/null | tail -n +2
+        exit 0 ;;
+esac
 
 YES=0 FLATPAK=1 FIRMWARE=1
 for arg in "$@"; do
@@ -16,7 +95,7 @@ for arg in "$@"; do
         -y|--yes) YES=1 ;;
         --no-flatpak) FLATPAK=0 ;;
         --no-firmware) FIRMWARE=0 ;;
-        -h|--help|help) sed -n '3,9p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help|help) sed -n '3,/^set -[eu]/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
         *) die "unknown option $arg (see: saintctl update --help)" ;;
     esac
 done
@@ -36,6 +115,10 @@ if [ "$YES" = 0 ] && [ -t 0 ] && [ -n "${WAYLAND_DISPLAY:-}" ] && [ ! -e "$guard
     read -r -p "Measure this system's speed first, so the guard can tell if the update slows it down? About a minute, on AC power. [Y/n] " ans
     case "$ans" in [nN]*) echo "Skipped. Later: saintctl guard baseline" ;; *) saintctl guard baseline || true ;; esac
 fi
+
+bold "SaintOS channel"
+# Points moss at the channel when it has this build or a newer one (never a downgrade), else leaves it out.
+if chan="$(sudo "$CHANNEL_TOOL" apply)"; then channel_words "$chan"; else echo "Couldn't check the SaintOS channel."; fi
 
 bold "System packages (moss)"
 before="$(moss state get-active 2>/dev/null || true)"

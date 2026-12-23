@@ -1,0 +1,157 @@
+#!/bin/bash
+# summary: Your Windows drive next to SaintOS: open it (read-only), bring your Steam games over without downloading
+#
+# saintctl windows                  Windows partitions, whether they're open, Steam libraries on them
+# saintctl windows open             open them read-only in Files (BitLocker: it asks for the recovery key)
+# saintctl windows games            the games in the Windows Steam libraries, and which SaintOS already has
+# saintctl windows copy ID... | all copy games into SaintOS's Steam library (quit Steam first)
+#
+# Proton runs the same Windows files Steam installed on Windows, so a copied game needs no download: Steam checks it
+# and it plays. Games with a Linux version are the exception: Steam fetches that, unless you choose Proton in the
+# game's Properties > Compatibility before starting it. Games aren't run from the Windows drive itself: Valve warns
+# that Proton games on NTFS fail in odd ways. Opening is read-only, so nothing on Windows changes; with Fast Startup
+# on (or Windows hibernated) a Windows drive can't be opened at all: turn Fast Startup off in Windows first.
+set -uo pipefail
+. /usr/libexec/saintos/lib.sh
+
+STEAM_LIB="${SAINTOS_STEAM_LIB:-$HOME/.local/share/Steam/steamapps}"
+ok() { printf '%s\n' "$*"; }
+warn() { printf 'Note: %s\n' "$*" >&2; }
+SKIP_IDS=" 228980 "   # Steamworks Common Redistributables: Windows installers, SaintOS's Steam has its own
+
+# Windows partitions on internal disks, the recovery partition left out: "device|fstype|size|label|mountpoint"
+# (an unlocked BitLocker partition also shows as its ntfs).
+parts() {
+    lsblk -Pbno NAME,TYPE,FSTYPE,SIZE,LABEL,MOUNTPOINTS,RM,TRAN,PARTTYPE 2>/dev/null |
+        sed 's/^NAME="\([^"]*\)" TYPE="\([^"]*\)" FSTYPE="\([^"]*\)" SIZE="\([^"]*\)" LABEL="\([^"]*\)" MOUNTPOINTS="\([^"]*\)" RM="\([^"]*\)" TRAN="\([^"]*\)" PARTTYPE="\([^"]*\)"$/\1|\2|\3|\4|\5|\6|\7|\8|\9/' |
+        awk -F'|' '($3 == "ntfs" || $3 == "BitLocker") && $7 == "0" && $8 != "usb" && tolower($9) != "de94bba4-06d1-4d40-a16a-bfd50179d6ac" {
+            print "/dev/" $1 "|" $3 "|" $4 "|" $5 "|" $6 }'
+}
+cleartext() { lsblk -lnpo NAME,TYPE "$1" 2>/dev/null | awk '$2 == "crypt" { print $1; exit }'; }   # unlocked BitLocker
+gib() { awk -v b="$1" 'BEGIN { if (b >= 1e9) printf "%.0f GB", b / 1e9; else printf "%.0f MB", b / 1e6 }'; }
+# Mounted Windows volumes: their mount points, one per line (SAINTOS_WINDOWS_ROOTS replaces them, for tests).
+roots() {
+    if [ -n "${SAINTOS_WINDOWS_ROOTS:-}" ]; then tr ':' '\n' <<< "$SAINTOS_WINDOWS_ROOTS"; return; fi
+    parts | awk -F'|' '$2 == "ntfs" && $5 != "" { print $5 }' | sed 's/\\x0a.*//'
+}
+# Steam libraries on the mounted Windows volumes: folders named steamapps with game manifests, up to 3 levels down
+# (C:\Program Files (x86)\Steam\steamapps, D:\SteamLibrary\steamapps, D:\Games\Steam\steamapps...).
+libraries() {
+    local r d
+    while IFS= read -r r; do
+        [ -d "$r" ] || continue
+        for d in "$r"/steamapps "$r"/*/steamapps "$r"/*/*/steamapps; do
+            compgen -G "$d/appmanifest_*.acf" >/dev/null && echo "$d"
+        done
+    done < <(roots) | awk '!seen[$0]++'
+}
+acf() { sed -n "s/^[[:space:]]*\"$2\"[[:space:]]*\"\(.*\)\"[[:space:]]*$/\1/p" "$1" | head -n 1; }
+# Every game: "id|name|installdir|bytes|library", sorted by name.
+games() {
+    local lib m id
+    while IFS= read -r lib; do
+        for m in "$lib"/appmanifest_*.acf; do
+            id="$(acf "$m" appid)"
+            [[ "$id" =~ ^[0-9]+$ ]] || continue
+            printf '%s|%s|%s|%s|%s\n' "$id" "$(acf "$m" name | tr '|' '/')" "$(acf "$m" installdir)" "$(acf "$m" SizeOnDisk)" "$lib"
+        done
+    done < <(libraries) | sort -t'|' -k2,2f | awk -F'|' '!seen[$1]++'
+}
+have() { [ -f "$STEAM_LIB/appmanifest_$1.acf" ]; }
+
+case "${1:-status}" in
+status)
+    found=0
+    while IFS='|' read -r dev fs size label mnt; do
+        found=1
+        what="Windows partition"; [ "$fs" = BitLocker ] && what="Windows partition, BitLocker-encrypted"
+        printf '%-16s %-8s %-12s %s\n' "$dev" "$(gib "$size")" "${label:-(no name)}" "$what"
+        if [ -n "$mnt" ]; then echo "                 open at ${mnt//\\x0a/, }"
+        elif [ "$fs" = BitLocker ] && [ -n "$(cleartext "$dev")" ]; then echo "                 unlocked as $(cleartext "$dev")"
+        elif [ "$fs" = BitLocker ]; then echo "                 locked: saintctl windows open asks for its recovery key"
+        else echo "                 closed: saintctl windows open"; fi
+    done < <(parts)
+    [ "$found" = 1 ] || echo "No Windows partition on this PC's own disks."
+    libs="$(libraries)"
+    if [ -n "$libs" ]; then
+        echo; echo "Steam libraries:"; sed 's/^/  /' <<< "$libs"
+        echo "$(games | wc -l) games: saintctl windows games"
+    fi
+    ;;
+open)
+    command -v udisksctl >/dev/null || die "udisksctl is missing"
+    any=0
+    while IFS='|' read -r dev fs size label mnt; do
+        any=1
+        [ -n "$mnt" ] && { ok "$dev is already open at $mnt"; continue; }
+        if [ "$fs" = BitLocker ]; then
+            [ -n "$(cleartext "$dev")" ] && continue          # unlocked already: its own line below opens it
+            echo "$dev is BitLocker-encrypted. Type its recovery key (48 digits, from aka.ms/myrecoverykey):"
+            udisksctl unlock -b "$dev" < /dev/tty || { warn "couldn't unlock $dev"; continue; }
+            dev="$(cleartext "$dev")"
+            [ -n "$dev" ] || continue
+            [ -n "$(lsblk -no MOUNTPOINTS "$dev" | tr -d '\n')" ] && { ok "$dev is open"; continue; }
+        fi
+        if out="$(udisksctl mount -b "$dev" -o ro 2>&1)"; then ok "$out (read-only)"
+        else
+            warn "couldn't open $dev: $out"
+            echo "  Windows marks its drive \"in use\" when Fast Startup is on or it hibernated. In Windows: Control Panel >"
+            echo "  Power Options > Choose what the power buttons do > untick \"Turn on fast startup\", then shut down."
+        fi
+    done < <(parts)
+    [ "$any" = 1 ] || die "no Windows partition on this PC's own disks"
+    ;;
+games)
+    list="$(games)"
+    [ -n "$list" ] || die "no Steam games found on an open Windows drive (saintctl windows open first)"
+    printf '%-10s %-44s %9s  %s\n' ID GAME SIZE "IN SAINTOS?"
+    while IFS='|' read -r id name dir bytes lib; do
+        [[ "$SKIP_IDS" == *" $id "* ]] && continue
+        printf '%-10s %-44.44s %9s  %s\n' "$id" "$name" "$(gib "${bytes:-0}")" "$(have "$id" && echo yes || echo no)"
+    done <<< "$list"
+    echo; echo "Copy some: saintctl windows copy ID ID ...   or all of them: saintctl windows copy all"
+    ;;
+copy)
+    shift
+    [ $# -gt 0 ] || die "which games? saintctl windows copy ID... | all (IDs: saintctl windows games)"
+    [ -d "$STEAM_LIB" ] || die "SaintOS's Steam library isn't there yet ($STEAM_LIB): start Steam once and sign in, then quit it"
+    pgrep -x steam >/dev/null && die "quit Steam first (Steam > Exit): it rewrites its list of games when it closes"
+    list="$(games)"
+    [ -n "$list" ] || die "no Steam games found on an open Windows drive (saintctl windows open first)"
+    if [ "$1" = all ]; then want="$(cut -d'|' -f1 <<< "$list")"; else want="$(printf '%s\n' "$@")"; fi
+    todo=() need=0
+    while IFS= read -r id; do
+        [[ "$id" =~ ^[0-9]+$ ]] || die "'$id' isn't a game ID (saintctl windows games lists them)"
+        line="$(awk -F'|' -v id="$id" '$1 == id' <<< "$list")"
+        [ -n "$line" ] || die "game $id isn't in the Windows Steam libraries"
+        [[ "$SKIP_IDS" == *" $id "* ]] && continue
+        IFS='|' read -r _ name dir bytes lib <<< "$line"
+        if have "$id"; then echo "skip: $name (SaintOS has it)"; continue; fi
+        [ -n "$dir" ] && [[ "$dir" != */* ]] && [ "$dir" != . ] && [ "$dir" != .. ] && [ -d "$lib/common/$dir" ] \
+            || { warn "skip: $name (its folder isn't on the Windows drive)"; continue; }
+        todo+=("$line"); need=$(( need + ${bytes:-0} ))
+    done <<< "$want"
+    [ ${#todo[@]} -gt 0 ] || { echo "Nothing to copy."; exit 0; }
+    mkdir -p "$STEAM_LIB/common"
+    free=$(( $(df -B1 --output=avail "$STEAM_LIB" | tail -n 1) ))
+    [ "$need" -lt "$free" ] || die "that's $(gib "$need") and SaintOS's drive has $(gib "$free") free"
+    echo "Copying ${#todo[@]} game(s), $(gib "$need")."
+    n=0
+    for line in "${todo[@]}"; do
+        IFS='|' read -r id name dir bytes lib <<< "$line"
+        n=$((n + 1)); echo; echo "[$n/${#todo[@]}] $name ($(gib "${bytes:-0}"))"
+        if rsync -rlt --info=progress2 --no-inc-recursive "$lib/common/$dir/" "$STEAM_LIB/common/$dir.saintos-copy/"; then
+            rm -rf "${STEAM_LIB:?}/common/$dir"
+            mv "$STEAM_LIB/common/$dir.saintos-copy" "$STEAM_LIB/common/$dir"
+            cp "$lib/appmanifest_$id.acf" "$STEAM_LIB/appmanifest_$id.acf"
+            ok "$name copied"
+        else
+            warn "copying $name failed; the part copied is in $STEAM_LIB/common/$dir.saintos-copy (delete it or run this again)"
+        fi
+    done
+    echo; echo "Start Steam: the games show as installed. The first start of each may check its files for a minute."
+    echo "Games with a Linux version: pick Proton in Properties > Compatibility first, or Steam downloads the Linux one."
+    ;;
+-h|--help|help) sed -n '3,/^set -uo/p' "$0" | sed '$d; s/^# \{0,1\}//' ;;
+*) die "saintctl windows [status | open | games | copy ID... | all]" ;;
+esac

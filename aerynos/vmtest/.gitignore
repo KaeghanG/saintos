@@ -1,0 +1,6 @@
+# Made by the scripts or holding secrets: never committed
+results/
+keys/
+www/overlay.tar.gz
+www/answers.txt
+www/repo-*/

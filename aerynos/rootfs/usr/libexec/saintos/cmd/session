@@ -18,7 +18,7 @@ next="${XDG_STATE_HOME:-$HOME/.local/state}/saintos/next-session"
 
 check_mode() {
     case "${1:-}" in
-        couch) command -v gjallarhorn >/dev/null 2>&1 || die "couch mode needs Gjallarhorn: sudo moss install gjallarhorn" ;;
+        couch) command -v gjallarhorn >/dev/null 2>&1 || die "couch mode needs Gjallarhorn: sudo moss pkg add gjallarhorn" ;;
         desktop) ;;
         *) die "say couch or desktop" ;;
     esac

@@ -3,9 +3,11 @@
 #
 # saintctl apps                 list the apps and which are installed
 # saintctl apps install NAME... install (e.g. saintctl apps install discord obs)
+# saintctl apps install emulators   every emulator below at once (each console's own, plus Steam ROM Manager)
 # saintctl apps remove NAME...  remove
 #
-# Apps come from Flathub as Flatpaks, installed for your user (no password needed).
+# Apps come from Flathub as Flatpaks, installed for your user (no password needed). Emulators come without
+# games, BIOS files or keys: bring your own from hardware you own. Steam ROM Manager adds your games to Steam.
 # Discord: screen sharing works through the desktop portal; Vesktop is a Discord client with better
 # Wayland screen sharing (sound included) if Discord's own is choppy.
 set -uo pipefail
@@ -22,7 +24,26 @@ bottles|com.usebottles.bottles|Bottles, Windows apps in Wine
 prism|org.prismlauncher.PrismLauncher|Prism Launcher, Minecraft
 retroarch|org.libretro.RetroArch|RetroArch, emulators (bring your own games and BIOS files)
 obsidian|md.obsidian.Obsidian|Obsidian, notes
-flatseal|com.github.tchx84.Flatseal|Flatseal, Flatpak app permissions"
+flatseal|com.github.tchx84.Flatseal|Flatseal, Flatpak app permissions
+alpaca|com.jeffser.Alpaca|Alpaca, chat with local AI models (Ollama inside)
+boxes|org.gnome.Boxes|GNOME Boxes, virtual machines (Rocky Linux, Windows...) the easy way
+protonplus|com.vysp3r.ProtonPlus|ProtonPlus, install Proton-GE and other Proton builds
+dolphin|org.DolphinEmu.dolphin-emu|Dolphin, GameCube and Wii
+pcsx2|net.pcsx2.PCSX2|PCSX2, PlayStation 2
+rpcs3|net.rpcs3.RPCS3|RPCS3, PlayStation 3
+duckstation|org.duckstation.DuckStation|DuckStation, PlayStation
+ppsspp|org.ppsspp.PPSSPP|PPSSPP, PSP
+shadps4|net.shadps4.shadPS4|shadPS4, PlayStation 4 (early: few games run)
+cemu|info.cemu.Cemu|Cemu, Wii U
+ryujinx|io.github.ryubing.Ryujinx|Ryujinx (Ryubing), Switch
+azahar|org.azahar_emu.Azahar|Azahar, 3DS
+melonds|net.kuribo64.melonDS|melonDS, DS and DSi
+mgba|io.mgba.mGBA|mGBA, Game Boy Advance
+flycast|org.flycast.Flycast|Flycast, Dreamcast
+xemu|app.xemu.xemu|xemu, original Xbox
+srm|com.steamgriddb.steam-rom-manager|Steam ROM Manager, adds emulated games to Steam with art"
+# saintctl apps install emulators
+EMULATORS="dolphin pcsx2 rpcs3 duckstation ppsspp cemu ryujinx azahar melonds mgba flycast xemu srm"
 
 command -v flatpak >/dev/null 2>&1 || die "flatpak isn't installed"
 
@@ -39,20 +60,24 @@ installed_ids() { flatpak list --app --columns=application 2>/dev/null; }
 case "${1:-list}" in
     list)
         have="$(installed_ids)"
-        printf '%-10s %-10s %s\n' "Name" "Installed" "What"
+        printf '%-12s %-10s %s\n' "Name" "Installed" "What"
         while IFS='|' read -r name id what; do
             mark=no
             grep -qx "$id" <<<"$have" && mark=yes
-            printf '%-10s %-10s %s\n' "$name" "$mark" "$what"
+            printf '%-12s %-10s %s\n' "$name" "$mark" "$what"
         done <<<"$APPS"
         echo
-        echo "Install: saintctl apps install NAME...   Anything else: flatpak search NAME"
+        echo "Install: saintctl apps install NAME...   (emulators: all the emulators)   Anything else: flatpak search NAME"
         ;;
     install|remove)
         action="$1"; shift
         [ $# -gt 0 ] || die "name at least one app (see: saintctl apps)"
         ids=()
+        names=()
         for name in "$@"; do
+            if [ "$name" = emulators ]; then read -ra more <<<"$EMULATORS"; names+=("${more[@]}"); else names+=("$name"); fi
+        done
+        for name in "${names[@]}"; do
             id="$(app_id "$name")"
             [ -n "$id" ] || die "unknown app '$name' (see: saintctl apps)"
             ids+=("$id")
@@ -65,6 +90,6 @@ case "${1:-list}" in
             flatpak uninstall --user -y "${ids[@]}" || die "remove failed"
         fi
         ;;
-    -h|--help|help) sed -n '3,11p' "$0" | sed 's/^# \{0,1\}//' ;;
-    *) sed -n '3,11p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+    -h|--help|help) sed -n '3,/^set -[eu]/p' "$0" | sed '$d; s/^# \{0,1\}//' ;;
+    *) sed -n '3,13p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
 esac
